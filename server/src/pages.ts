@@ -78,9 +78,12 @@ export function privacyPage(email: string | undefined): string {
 <li>Puedes borrar tu cuenta y todo lo que contiene desde la app, en cualquier momento.</li>
 </ul>
 
+<h2>Quién responde de tus datos</h2>
+<p>Connectify Chat no es de una empresa. El responsable es Erbin Rodriguez, una persona, que la mantiene sin fines de lucro. Para cualquier asunto sobre tus datos escribe a ${contact(email)}.</p>
+
 <h2>Qué datos guardamos</h2>
 <ul>
-<li><strong>Tu inicio de sesión.</strong> Entras con Apple o con Google. De ellos recibimos un identificador de tu cuenta y, si lo compartes, tu correo. No recibimos tu contraseña.</li>
+<li><strong>Tu inicio de sesión.</strong> Entras con Apple, con Google o con una passkey. De Apple y Google recibimos un identificador de tu cuenta y, si lo compartes, tu correo. No recibimos tu contraseña. De una passkey guardamos solo su clave pública y su identificador: la parte privada se queda en tu llavero.</li>
 <li><strong>Tu perfil.</strong> El usuario que eliges, y si quieres un nombre, una descripción y una foto. Lo ven las personas que te añaden o a las que añades.</li>
 <li><strong>Tu fecha de nacimiento.</strong> Solo para comprobar que tienes la edad mínima (13 años). No se muestra a nadie.</li>
 <li><strong>Tu PIN.</strong> Un código de 6 caracteres para que te añadan sin decir tu usuario. Puedes cambiarlo cuando quieras.</li>
@@ -107,6 +110,7 @@ export function privacyPage(email: string | undefined): string {
 <p>Cada cuenta tiene una clave privada que se crea en tu teléfono y nunca sale de él, salvo a tu llavero de iCloud si lo tienes activado, para que puedas recuperar tus chats en un teléfono nuevo. Con esa clave se cifran los mensajes de modo que solo los pueden descifrar las personas del chat.</p>
 <p>Si pierdes la clave (por ejemplo, cambias de teléfono sin llavero de iCloud), no podemos recuperar tus mensajes anteriores: no tenemos forma de leerlos.</p>
 <p>El texto de los avisos se descifra en tu propio teléfono. Apple, que entrega el aviso, no recibe el contenido en claro.</p>
+<p>Si activas la transcripción de notas de voz en un chat, el audio se pasa a texto en tu propio teléfono. No se envía a ningún servidor, tampoco a los de Apple.</p>
 
 <h2>Denuncias y moderación</h2>
 <p>Puedes denunciar a una persona, un mensaje o un grupo, y bloquear a cualquiera. Cuando denuncias un mensaje, tu teléfono nos envía una copia descifrada de ese mensaje junto con el motivo. Es el único contenido de un chat que el equipo de moderación llega a ver, y solo porque tú lo envías.</p>
