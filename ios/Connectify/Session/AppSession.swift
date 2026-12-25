@@ -1200,8 +1200,10 @@ final class AppSession {
                   let member = conversations[index].members.firstIndex(where: { $0.id == userId }) else { return }
             conversations[index].members[member].lastDeliveredAt = delivered
             conversations[index].members[member].lastReadAt = read
-            if userId == me, read != nil, conversationId != activeConversationId {
-                // Read on another device of mine.
+            let last = conversations[index].lastMessage?.createdAt ?? .distantPast
+            if userId == me, let read, read >= last, conversationId != activeConversationId {
+                // Read on another device of mine. The date has to reach the last message: this also
+                // comes for a plain "it arrived", with the date of the last time I did read.
                 conversations[index].unread = 0
                 updateBadge()
             }
