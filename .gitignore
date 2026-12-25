@@ -9,3 +9,11 @@ dist/
 xcuserdata/
 DerivedData/
 build/
+
+# Swift and Xcode
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcodeproj
+ios/Packages/*/Package.resolved

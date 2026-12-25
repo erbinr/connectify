@@ -1009,7 +1009,7 @@ begin
       and (p_before is null or m.seq < p_before)
       and (v_mine.cleared_at is null or m.created_at > v_mine.cleared_at)
       -- A group shows a new member nothing from before they joined.
-      and m.created_at >= v_mine.joined_at - interval '1 second'
+      and m.created_at >= v_mine.joined_at
       and not exists (select 1 from public.hidden_messages h where h.user_id = v_me.id and h.message_id = m.id)
     order by m.seq desc limit v_limit
   ) x;
