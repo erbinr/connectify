@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.env
+.env.*
+*.p8
+.DS_Store
+xcuserdata/
+DerivedData/
+build/
+
+# Swift and Xcode
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcodeproj
+ios/Packages/*/Package.resolved
+
+# Capturas de prueba
+.capturas/
