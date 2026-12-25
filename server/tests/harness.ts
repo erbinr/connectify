@@ -1,0 +1,87 @@
+import { createApp, type Deps } from '../src/app.ts'
+import { generateKeyPair, type KeyPair } from '../src/e2e.ts'
+import type { AppEnv } from '../src/env.ts'
+import { MemoryLive } from '../src/live.ts'
+import { MemoryStorage } from '../src/storage.ts'
+import { LocalDb } from './db.ts'
+
+export type Person = { id: string; username: string; token: string; pin: string; keys: KeyPair; user: Record<string, unknown> }
+
+/** The whole server in memory: real SQL, fake bucket, events kept in a list. */
+export class World {
+  readonly db: LocalDb
+  readonly storage = new MemoryStorage()
+  readonly live = new MemoryLive()
+  readonly deferred: Promise<unknown>[] = []
+  readonly env: AppEnv
+  private readonly app: ReturnType<typeof createApp>
+
+  private constructor(db: LocalDb, env: AppEnv, fetcher?: typeof fetch) {
+    this.db = db
+    this.env = env
+    const deps: Deps = { db, storage: this.storage, live: this.live, env, defer: (work) => void this.deferred.push(work), fetcher }
+    this.app = createApp(() => deps)
+  }
+
+  static async create(env: AppEnv = {}, fetcher?: typeof fetch): Promise<World> {
+    return new World(await LocalDb.create(), { DEV_LOGIN: '1', ...env }, fetcher)
+  }
+
+  /** Waits for what the routes left running after answering. */
+  async settle() {
+    while (this.deferred.length > 0) await Promise.allSettled(this.deferred.splice(0))
+  }
+
+  async request(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array } = {}) {
+    const headers: Record<string, string> = {}
+    if (options.token) headers.authorization = `Bearer ${options.token}`
+    let body: BodyInitLike | undefined
+    if (options.bytes) {
+      headers['content-type'] = 'application/octet-stream'
+      body = options.bytes
+    } else if (options.body !== undefined) {
+      headers['content-type'] = 'application/json'
+      body = JSON.stringify(options.body)
+    }
+    const response = await this.app.request(path, { method, headers, body: body as never })
+    await this.settle()
+    return response
+  }
+
+  /** Calls the API and answers the JSON, failing loudly on anything but 200. */
+  async api<T = Record<string, any>>(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array } = {}): Promise<T> {
+    const response = await this.request(method, path, options)
+    const text = await response.text()
+    if (response.status !== 200) throw new Error(`${method} ${path} → ${response.status} ${text}`)
+    return JSON.parse(text) as T
+  }
+
+  /** Status and code of a call expected to be refused. */
+  async refused(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array } = {}): Promise<{ status: number; code: string | null }> {
+    const response = await this.request(method, path, options)
+    const body = (await response.json().catch(() => null)) as { code?: string | null } | null
+    return { status: response.status, code: body?.code ?? null }
+  }
+
+  /** Someone signed in and with their profile made. */
+  async person(username: string, birthDate = '1995-05-20'): Promise<Person> {
+    const session = await this.api('POST', '/v1/auth/dev', { body: { subject: username, device: 'iPhone de pruebas' } })
+    const keys = await generateKeyPair()
+    const done = await this.api('POST', '/v1/me/onboard', {
+      token: session.token,
+      body: { username, birthDate, displayName: username[0]!.toUpperCase() + username.slice(1), publicKey: keys.publicKey, acceptTerms: true },
+    })
+    return { id: done.user.id, username, token: session.token, pin: done.user.pin, keys, user: done.user }
+  }
+
+  async befriend(a: Person, b: Person) {
+    await this.api('POST', '/v1/friends/requests', { token: a.token, body: { username: b.username } })
+    await this.api('POST', `/v1/friends/${a.id}/respond`, { token: b.token, body: { accept: true } })
+  }
+
+  close() {
+    return this.db.close()
+  }
+}
+
+type BodyInitLike = string | Uint8Array

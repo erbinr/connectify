@@ -1,0 +1,41 @@
+{
+  "note": "Fixed inputs and the outputs the reference implementation (server/src/e2e.ts) gives for them. The iOS app must open every box here and derive the same public keys.",
+  "alice": {
+    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "privateKey": "ERERERERERERERERERERERERERERERERERERERERERE=",
+    "publicKey": "e06Qm75//kTEZaIgA31gjuNYl9Me+XLwf3SJLLD3PxM="
+  },
+  "bob": {
+    "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "privateKey": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
+    "publicKey": "D6poTtKIZ7l/Smot7l34zpdOdrcBjj8iocTPJnhXDyA="
+  },
+  "conversationId": "0b0e1c2d-3f40-4a5b-8c6d-7e8f90a1b2c3",
+  "clientId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  "direct": {
+    "nonce": "AAECAwQFBgcICQoL",
+    "payload": {
+      "v": 1,
+      "kind": "text",
+      "text": "Hola, ¿qué tal? 👋"
+    },
+    "ciphertext": "AQABAgMEBQYHCAkKC5DkGU9thoRdF/og2VpZFiB4cxGeZwODqpAVjqVPq63D1phmxMuPZefwFCtKrxljYV0iRkrgyJ8r7QR+moXXqPwGR6WPIQ=="
+  },
+  "group": {
+    "epoch": 3,
+    "groupKey": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
+    "wrappedForBobByAlice": "Ab7oh4/36AWlL3T0lcRj09CwWqYwY3VbpEdoqCHA6sxSwXYyA4YzhLNxkqT8gX3U0mbI5thCLl9sw0s7Vg==",
+    "messageNonce": "DA0ODxAREhMUFRYX",
+    "payload": {
+      "v": 1,
+      "kind": "text",
+      "text": "Hola, ¿qué tal? 👋"
+    },
+    "ciphertext": "AQwNDg8QERITFBUWF5Onz1pkxAvtOdgbUU2cHLLu6qHzk1utbwtF1hkvnQgunXHipWwLqkkaeCEpQWbSGGqCv0kCzrA3SwJhwB6tWknyobwa3Q=="
+  },
+  "file": {
+    "key": "REREREREREREREREREREREREREREREREREREREREREQ=",
+    "plaintextUtf8": "bytes de una foto",
+    "blob": "AQABAgMEBQYHCAkKC6lhDL3LfHMPV/jqxjqZZJbB9P0vYV6+cUWLZj0W80pW+w=="
+  }
+}

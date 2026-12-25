@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "connectify",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Secrets (set in Cloudflare, never here): SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+  // APPLE_SIGNIN_KEY, APPLE_SIGNIN_KEY_ID, TOKEN_SEAL_KEY, APNS_KEY, APNS_KEY_ID,
+  // TURN_KEY_ID, TURN_KEY_API_TOKEN.
+  "vars": {
+    "APPLE_BUNDLE_ID": "",
+    "APPLE_TEAM_ID": "",
+    "GOOGLE_CLIENT_IDS": "",
+    "CONTACT_EMAIL": ""
+  },
+  "triggers": {
+    "crons": ["23 4 * * *"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "INBOX", "class_name": "Inbox" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Inbox"] }]
+}
