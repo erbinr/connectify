@@ -74,6 +74,7 @@ struct EditProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var displayName = ""
     @State private var username = ""
+    @State private var typedUsername = ""
     @State private var bio = ""
     @State private var picked: PhotosPickerItem?
     @State private var uploading = false
@@ -118,13 +119,10 @@ struct EditProfileView: View {
                 Section {
                     HStack(spacing: 2) {
                         Text("@").foregroundStyle(.secondary)
-                        TextField("usuario", text: $username)
+                        TextField("usuario", text: $typedUsername)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                            .onChange(of: username) { _, value in
-                                let clean = Rules.cleanUsername(value)
-                                if clean != value { username = clean }
-                            }
+                            .cleaned($typedUsername, into: $username, Rules.cleanUsername)
                     }
                 } header: {
                     Text("Usuario")
