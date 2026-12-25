@@ -121,7 +121,7 @@ private struct MessageList: View {
                     ProgressView()
                         .padding()
                         .task(id: rows.first?.id) { await session.loadOlder(conversationId) }
-                } else if thread != nil {
+                } else if thread?.loaded == true {
                     EncryptionNote(group: conversation?.isGroup == true)
                 }
                 ForEach(rows) { row in

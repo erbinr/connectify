@@ -7,7 +7,6 @@ struct ChatsView: View {
     @State private var search = ""
     @State private var composing = false
     @State private var adding = false
-    @State private var offline = false
     @State private var toClear: Conversation?
 
     private var shown: [Conversation] {
@@ -48,12 +47,7 @@ struct ChatsView: View {
             }
             .searchable(text: $search, prompt: "Buscar")
             .refreshable { await session.refresh() }
-            .navigationTitle(offline ? "Conectando…" : "Chats")
-            .task(id: session.connected) {
-                // Most drops last less than a blink: only the ones that stay are worth a word.
-                if !session.connected { try? await Task.sleep(for: .seconds(2)) }
-                if !Task.isCancelled { offline = !session.connected }
-            }
+            .navigationTitle(session.offline ? "Conectando…" : "Chats")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { composing = true } label: { Image(systemName: "square.and.pencil") }

@@ -44,6 +44,8 @@ final class AppSession {
     /// Contacts whose key changed, with the moment this phone noticed.
     var keyChanges: [String: Date] = [:]
     private(set) var connected = false
+    /// Without connection for long enough to say so. The cuts that heal by themselves are not told.
+    private(set) var offline = false
     /// A short notice over whatever is on screen.
     var notice: String?
     /// The chat on screen, so that what arrives there counts as read.
@@ -63,6 +65,13 @@ final class AppSession {
     private var socket: LiveSocket?
     private var socketTask: Task<Void, Never>?
     @ObservationIgnored private var flushing = false
+    @ObservationIgnored private var isActive = true
+    @ObservationIgnored private var connectionWatch: Task<Void, Never>?
+    /// chat id → the last message there was when it was emptied. Whatever arrives late from before that is ignored.
+    @ObservationIgnored private var clearedUpTo: [String: Int] = [:]
+    /// Deleted for me, even if an answer already on its way still brings them.
+    @ObservationIgnored private var hiding: Set<String> = []
+    @ObservationIgnored private var storing: Task<Void, Never>?
     @ObservationIgnored private var lastTypingSent: [String: Date] = [:]
     @ObservationIgnored private var pushToken: String?
 
@@ -78,7 +87,8 @@ final class AppSession {
         let caches = (files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory).appendingPathComponent("ConnectifyMedia", isDirectory: true)
         disk = SealedDisk(directory: support, key: key)
         media = SealedDisk(directory: caches, key: key)
-        store = MessageStore(file: support.appendingPathComponent("messages.db"), key: key)
+        // In a folder of its own: signing out deletes the other one whole, and this file stays open.
+        store = MessageStore(file: support.deletingLastPathComponent().appendingPathComponent("ConnectifyMessages/messages.db"), key: key)
         sync = ChatSync(api: api, store: store)
         api.whenSignedOut { [weak self] in
             Task { @MainActor in self?.sessionEnded() }
@@ -221,9 +231,14 @@ final class AppSession {
         lastTypingSent = [:]
         backfill?.cancel()
         backfill = nil
+        connectionWatch?.cancel()
+        clearedUpTo = [:]
+        hiding = []
+        await storing?.value
         await sync.reset()
         Pictures.shared.forgetAll()
         connected = false
+        offline = false
         activeConversationId = nil
         await disk.removeAll()
         await media.removeAll()
@@ -242,6 +257,7 @@ final class AppSession {
         if let saved = await disk.load(Contacts.self, from: "contacts.json") { contacts = saved }
         pending = await disk.load([PendingMessage].self, from: "outbox.json") ?? []
         drafts = await disk.load([String: String].self, from: "drafts.json") ?? [:]
+        await openSavedThreads()
         startSocket()
         await refresh()
         await flush()
@@ -260,7 +276,10 @@ final class AppSession {
             await messenger?.learn(people.friends.map(\.user))
             await disk.save(people, as: "contacts.json")
         }
-        if let chats {
+        guard phase == .ready else { return }
+        if let answer = chats {
+            // The answer may be from before a chat was emptied: that does not come back.
+            let chats = answer.map(settled).filter { clearedUpTo[$0.id] == nil || $0.isGroup || $0.lastMessage != nil }
             conversations = chats
             await messenger?.learn(chats)
             await openPreviews(for: chats)
@@ -279,9 +298,45 @@ final class AppSession {
 
     // MARK: The copy on this phone
 
+    /// The chats at the top of the list are ready before anybody touches them.
+    private func openSavedThreads() async {
+        for chat in visibleConversations.prefix(20) { await openSaved(chat) }
+    }
+
+    private func openSaved(_ chat: Conversation) async {
+        guard threads[chat.id] == nil, let messenger else { return }
+        let saved = await store.page(in: chat.id, limit: Self.pageSize).filter { !isGone($0) }
+        let opened = await messenger.open(saved, in: chat)
+        guard threads[chat.id] == nil, phase == .ready else { return }
+        threads[chat.id] = ChatThread(messages: opened, loaded: !opened.isEmpty)
+    }
+
+    /// Saves one that arrived or changed. One after another, so that the last change is the one that stays.
+    private func keep(_ message: SealedMessage) {
+        storing = Task { [store, storing] in
+            await storing?.value
+            await store.put([message])
+        }
+    }
+
+    /// Emptied or deleted here, even if the server had not heard yet when it wrote its answer.
+    private func isGone(_ message: SealedMessage) -> Bool {
+        hiding.contains(message.id) || message.seq <= clearedUpTo[message.conversationId] ?? -1
+    }
+
+    /// The chat without its last message, if it is one of those.
+    private func settled(_ chat: Conversation) -> Conversation {
+        guard let last = chat.lastMessage, last.seq <= clearedUpTo[chat.id] ?? -1 else { return chat }
+        var chat = chat
+        chat.lastMessage = nil
+        chat.unread = 0
+        return chat
+    }
+
     /// Asks the server what changed since the last time and shows it in the chats that are open.
     /// What is not on screen is already in the store by the time this returns.
     private func pullChanges() async {
+        await storing?.value
         guard phase == .ready, let messenger, let changes = try? await sync.pull(), !changes.isEmpty else { return }
         for id in changes.cleared.keys where threads[id] != nil {
             guard let chat = conversation(id) else {
@@ -299,7 +354,7 @@ final class AppSession {
         for sealed in changes.messages {
             let id = sealed.conversationId
             // Older than what is on screen: it is in the store and shows when the person scrolls up.
-            guard let thread = threads[id], let chat = conversation(id), sealed.seq >= (thread.messages.first?.seq ?? 0) else { continue }
+            guard !isGone(sealed), let thread = threads[id], let chat = conversation(id), sealed.seq >= (thread.messages.first?.seq ?? 0) else { continue }
             let message = await messenger.open(sealed, in: chat)
             put(message, in: id)
             pending.removeAll { $0.clientId == message.clientId }
@@ -397,7 +452,12 @@ final class AppSession {
     }
 
     var visibleConversations: [Conversation] {
-        conversations.filter { !$0.archived }.sorted { $0.sortDate > $1.sortDate }
+        conversations.filter { !$0.archived && !isBlank($0) }.sorted { $0.sortDate > $1.sortDate }
+    }
+
+    /// A 1 to 1 chat nobody has written in yet. It exists, but the list has nothing to say about it.
+    private func isBlank(_ chat: Conversation) -> Bool {
+        chat.kind == .direct && chat.lastMessage == nil && !pending.contains { $0.conversationId == chat.id }
     }
 
     var archivedConversations: [Conversation] {
@@ -426,6 +486,8 @@ final class AppSession {
 
     func show(_ error: Error) {
         if error is CancellationError { return }
+        // Nobody asked for anything from a closed app: a cut connection is not news on coming back.
+        if !isActive, (error as? APIError)?.status == 0 { return }
         notice = (error as? APIError)?.message ?? "Algo ha fallado."
     }
 
@@ -451,7 +513,8 @@ final class AppSession {
 
     // MARK: Chats
 
-    private func upsert(_ chat: Conversation) {
+    private func upsert(_ given: Conversation) {
+        let chat = settled(given)
         if let index = conversations.firstIndex(where: { $0.id == chat.id }) {
             conversations[index] = chat
         } else {
@@ -464,7 +527,7 @@ final class AppSession {
     private func adopt(_ chat: Conversation) async {
         upsert(chat)
         await messenger?.learn(chat.members.map(\.user))
-        await openPreviews(for: [chat])
+        await openPreviews(for: [settled(chat)])
         await noteKeyChanges()
     }
 
@@ -478,17 +541,11 @@ final class AppSession {
     /// Shows a chat from what this phone already has, at once, and then catches up with the server.
     func loadThread(_ conversationId: String) async {
         guard let messenger, let chat = conversation(conversationId) else { return }
-        if threads[conversationId] == nil {
-            let saved = await store.page(in: conversationId, limit: Self.pageSize)
-            var thread = ChatThread()
-            thread.messages = await messenger.open(saved, in: chat)
-            thread.loaded = !saved.isEmpty
-            threads[conversationId] = thread
-        }
+        await openSaved(chat)
         // Little or nothing here yet (a new phone, a chat never opened): bring the newest page now.
         if (threads[conversationId]?.messages.count ?? 0) < Self.pageSize, await !sync.isWhole(conversationId) {
             if (try? await sync.backfill(conversationId, limit: Self.pageSize)) != nil {
-                let saved = await store.page(in: conversationId, limit: Self.pageSize)
+                let saved = await store.page(in: conversationId, limit: Self.pageSize).filter { !isGone($0) }
                 let opened = await messenger.open(saved, in: conversation(conversationId) ?? chat)
                 threads[conversationId]?.messages = merge(threads[conversationId]?.messages ?? [], with: opened)
                 threads[conversationId]?.loaded = true
@@ -513,7 +570,7 @@ final class AppSession {
             guard (try? await sync.backfill(conversationId)) != nil else { return }
             page = await store.page(in: conversationId, before: oldest.seq, limit: Self.pageSize)
         }
-        let opened = await messenger.open(page, in: chat)
+        let opened = await messenger.open(page.filter { !isGone($0) }, in: chat)
         threads[conversationId]?.messages = merge(threads[conversationId]?.messages ?? [], with: opened)
         threads[conversationId]?.hasMore = await hasOlder(conversationId)
     }
@@ -577,15 +634,18 @@ final class AppSession {
     }
 
     /// Empties the chat on this account only. The other side keeps its copy.
+    ///
+    /// It is empty from this moment, whatever the server or the disk still bring from before. The
+    /// copies on this phone are cleaned up behind, once the server has accepted.
     func clearChat(_ conversationId: String) async {
         guard let before = conversation(conversationId) else { return }
         let thread = threads[conversationId]
         let preview = previews[conversationId]
+        let waiting = pending.filter { $0.conversationId == conversationId }
+        clearedUpTo[conversationId] = max(before.lastMessage?.seq ?? 0, thread?.messages.last?.seq ?? 0)
         threads[conversationId] = ChatThread(messages: [], hasMore: false, loaded: true)
         previews[conversationId] = nil
         pending.removeAll { $0.conversationId == conversationId }
-        // The copy on this phone goes first, so nothing old can show if the chat is opened again.
-        await store.clear(conversationId)
         if before.isGroup {
             _ = change(conversationId) {
                 $0.unread = 0
@@ -594,19 +654,23 @@ final class AppSession {
         } else {
             conversations.removeAll { $0.id == conversationId }
         }
+        await store.setFloor(clearedUpTo[conversationId], of: conversationId)
         do {
             let chat = try await api.clear(conversationId)
             if chat.isGroup { upsert(chat) }
             saveChats()
             savePending()
+            await storing?.value
+            await store.clear(conversationId)
+            for item in waiting { for file in item.files { await media.remove(file.name) } }
         } catch {
-            threads[conversationId] = thread
-            previews[conversationId] = preview
+            clearedUpTo[conversationId] = nil
+            await store.setFloor(nil, of: conversationId)
+            if let thread { threads[conversationId] = ChatThread(messages: merge(thread.messages, with: threads[conversationId]?.messages ?? []), hasMore: thread.hasMore, loaded: thread.loaded) }
+            previews[conversationId] = previews[conversationId] ?? preview
+            pending = waiting + pending
             upsert(before)
             show(error)
-            // Still on the server: the history comes back by itself.
-            await sync.forgetWhole(conversationId)
-            bringHistory()
         }
     }
 
@@ -663,6 +727,7 @@ final class AppSession {
         saveChats()
         savePending()
         Task {
+            await storing?.value
             await sync.forget(conversationId)
             await messenger?.forget(conversationId: conversationId)
         }
@@ -853,7 +918,12 @@ final class AppSession {
     func flush() async {
         guard !flushing, let messenger else { return }
         flushing = true
-        defer { flushing = false }
+        // Leaving the app right after writing does not leave the message halfway.
+        let extra = BackgroundTime()
+        defer {
+            flushing = false
+            extra.end()
+        }
         while let next = pending.first(where: { $0.error == nil }) {
             guard let chat = conversation(next.conversationId) else {
                 discard(next.clientId)
@@ -912,7 +982,8 @@ final class AppSession {
     /// Puts a message that the server has in its chat and in the list of chats.
     private func place(_ message: ChatMessage, sealed: SealedMessage) {
         let id = message.conversationId
-        Task { await store.put([sealed]) }
+        guard !isGone(sealed) else { return }
+        keep(sealed)
         if threads[id] != nil {
             if id == activeConversationId {
                 withAnimation(.snappy(duration: 0.28)) { put(message, in: id) }
@@ -937,6 +1008,9 @@ final class AppSession {
             if messages[index] != message { threads[id]?.messages[index] = message }
         } else if (messages.last?.seq ?? -1) < message.seq {
             threads[id]?.messages.append(message)
+        } else if threads[id]?.hasMore == true, message.seq < (messages.first?.seq ?? 0) {
+            // Something changed in one further up than what is loaded: it comes out when scrolling there.
+            return
         } else {
             threads[id]?.messages = merge(messages, with: [message])
         }
@@ -994,17 +1068,19 @@ final class AppSession {
     /// Takes a message out of this account's view only.
     func hide(_ message: ChatMessage) async {
         let id = message.conversationId
-        let thread = threads[id]
         let preview = previews[id]
+        hiding.insert(message.id)
         withAnimation(.snappy(duration: 0.22)) { threads[id]?.messages.removeAll { $0.id == message.id } }
         if preview?.id == message.id { previews[id] = threads[id]?.messages.last }
         do {
             try await api.hide(messageIds: [message.id])
+            await storing?.value
             await store.remove(ids: [message.id])
             if preview?.id == message.id, let fresh = try? await api.conversation(id) { await adopt(fresh) }
         } catch {
-            threads[id] = thread
-            previews[id] = preview
+            hiding.remove(message.id)
+            put(message, in: id)
+            if preview?.id == message.id { previews[id] = preview }
             show(error)
         }
     }
@@ -1057,7 +1133,9 @@ final class AppSession {
 
     /// The app came back to the front or went away.
     func setActive(_ active: Bool) async {
+        isActive = active
         guard phase == .ready, let socket else { return }
+        watchConnection()
         if active {
             await socket.start()
             // What could not go out for lack of connection gets another try now, not at the next tap.
@@ -1069,13 +1147,29 @@ final class AppSession {
         }
     }
 
+    /// Coming back always finds the connection closed, because iOS closes it. It opens again in a
+    /// moment, so it only counts as being offline when that takes too long with the app in front.
+    private func watchConnection() {
+        connectionWatch?.cancel()
+        guard !connected, isActive else {
+            offline = false
+            return
+        }
+        connectionWatch = Task {
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled, !connected, isActive { offline = true }
+        }
+    }
+
     private func handle(_ signal: LiveSocket.Signal) async {
         switch signal {
         case .connected:
             connected = true
+            watchConnection()
             retryPending()
         case .disconnected:
             connected = false
+            watchConnection()
         case .resync:
             await refresh()
         case .event(let event):
@@ -1127,7 +1221,7 @@ final class AppSession {
     }
 
     private func receive(_ sealed: SealedMessage) async {
-        guard let messenger else { return }
+        guard let messenger, !isGone(sealed) else { return }
         var chat = conversation(sealed.conversationId)
         if chat == nil, let fetched = try? await api.conversation(sealed.conversationId) {
             await adopt(fetched)
@@ -1161,5 +1255,23 @@ final class AppSession {
         let sandbox = false
         #endif
         try? await api.registerPush(token: token, sandbox: sandbox)
+    }
+}
+
+/// A few more seconds from iOS to finish sending when the app is left.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask(withName: "send") { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
