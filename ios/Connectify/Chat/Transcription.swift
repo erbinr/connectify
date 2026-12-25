@@ -54,16 +54,17 @@ final class Transcripts {
     func isAutomatic(_ conversationId: String) -> Bool { automatic.contains(conversationId) }
 
     /// Turns it on or off for one chat. Turning it on asks for the system's permission the first time.
-    /// Answers false when the permission was refused or this iPhone cannot transcribe on its own.
-    func setAutomatic(_ on: Bool, in conversationId: String) async -> Bool {
+    /// Answers why it stayed off, or nil when it was done.
+    func setAutomatic(_ on: Bool, in conversationId: String) async -> String? {
         if on {
-            guard await Self.allowed(), Self.recognizer() != nil else { return false }
+            guard await Self.allowed() else { return "Permite el reconocimiento de voz en Ajustes para transcribir las notas." }
+            guard Self.recognizer() != nil else { return "Este iPhone no puede transcribir sin enviar el audio fuera, así que no se activa." }
             automatic.insert(conversationId)
         } else {
             automatic.remove(conversationId)
         }
         save()
-        return true
+        return nil
     }
 
     /// A voice note of someone else is on screen or has just arrived.
@@ -91,7 +92,8 @@ final class Transcripts {
 
     // MARK: Recognition
 
-    private static func allowed() async -> Bool {
+    /// Off the main actor: the system answers on a thread of its own.
+    private nonisolated static func allowed() async -> Bool {
         switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized: return true
         case .notDetermined:
@@ -177,9 +179,7 @@ struct TranscribeToggle: View {
                 get: { Transcripts.shared.isAutomatic(conversationId) },
                 set: { on in
                     Task {
-                        if await !Transcripts.shared.setAutomatic(on, in: conversationId) {
-                            session.notice = "Este iPhone no puede transcribir. Revisa el permiso de reconocimiento de voz en Ajustes."
-                        }
+                        if let reason = await Transcripts.shared.setAutomatic(on, in: conversationId) { session.notice = reason }
                     }
                 }
             )) {

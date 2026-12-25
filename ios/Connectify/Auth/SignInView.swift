@@ -74,6 +74,8 @@ struct SignInView: View {
                         Button("Crear una cuenta con passkey") { createWithPasskey() }
                         Button("Cancelar", role: .cancel) {}
                     }
+                    // The dialog takes this color, and white cannot be read on it.
+                    .tint(Theme.brand)
                 }
 
                 if AppConfig.allowsDevelopmentSignIn {

@@ -81,7 +81,7 @@ const deps: Deps = {
   db,
   storage: new MemoryStorage(),
   live,
-  env: { DEV_LOGIN: '1', CONTACT_EMAIL: process.env.CONTACT_EMAIL },
+  env: { DEV_LOGIN: '1', CONTACT_EMAIL: process.env.CONTACT_EMAIL, PASSKEY_RP_ID: process.env.PASSKEY_RP_ID },
   defer: (work) => void work.catch((error) => console.error(error)),
 }
 const port = Number(process.env.PORT ?? 8787)

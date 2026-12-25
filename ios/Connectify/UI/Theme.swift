@@ -31,32 +31,6 @@ enum Theme {
     static let chatBackground = Color("ChatBackground")
 }
 
-extension View {
-    /// A short notice that goes away by itself.
-    func notice(_ text: Binding<String?>) -> some View {
-        overlay(alignment: .top) {
-            if let message = text.wrappedValue {
-                Text(message)
-                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .floating(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .padding(.top, 8)
-                    .padding(.horizontal, 24)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .task(id: message) {
-                        try? await Task.sleep(for: .seconds(4))
-                        withAnimation { text.wrappedValue = nil }
-                    }
-                    .onTapGesture { withAnimation { text.wrappedValue = nil } }
-                    .accessibilityAddTraits(.isStaticText)
-            }
-        }
-        .animation(.spring(duration: 0.3), value: text.wrappedValue)
-    }
-}
-
 /// A button that runs something asynchronous and shows that it is busy meanwhile.
 struct BusyButton<Label: View>: View {
     var role: ButtonRole?

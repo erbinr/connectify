@@ -20,6 +20,14 @@ struct OnboardingView: View {
     private var oldEnough: Bool { Rules.age(birth: birthDate) >= Rules.minAge }
     private var canFinish: Bool { availability == .free && pickedBirthDate && oldEnough && accepted }
 
+    /// Why the button is still off, or nil when nothing is missing.
+    private var missing: String? {
+        if username.isEmpty { return "Falta tu usuario." }
+        if !pickedBirthDate { return "Falta tu fecha de nacimiento: toca la fecha y elige la tuya." }
+        if !accepted { return "Falta aceptar las normas de uso y la política de privacidad." }
+        return nil
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -93,7 +101,9 @@ struct OnboardingView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 } footer: {
-                    Text("Tus mensajes se cifran de extremo a extremo. La clave se crea ahora y se guarda en el llavero de este iPhone.")
+                    Text(missing ?? "Tus mensajes se cifran de extremo a extremo. La clave se crea ahora y se guarda en el llavero de este iPhone.")
+                        .contentTransition(.opacity)
+                        .animation(.snappy, value: missing)
                 }
             }
             .navigationTitle("Crea tu perfil")

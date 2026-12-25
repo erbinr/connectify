@@ -51,7 +51,7 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSMicrophoneUsageDescription: Connectify usa el micrófono para grabar las notas de voz que envías.
-        NSSpeechRecognitionUsageDescription: Connectify pasa a texto en tu iPhone las notas de voz que recibes, si lo activas en un chat.
+        NSSpeechRecognitionUsageDescription: Connectify pasa a texto en tu iPhone las notas de voz que recibes, si lo activas en un chat. El audio no sale de él, tampoco hacia Apple.
         NSPhotoLibraryAddUsageDescription: Connectify guarda en tu galería las fotos que elijas guardar.
         NSFaceIDUsageDescription: Connectify usa Face ID para desbloquear la app cuando activas el bloqueo.
         UIBackgroundModes:
