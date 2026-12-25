@@ -201,9 +201,9 @@ struct MyPinView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 18) {
+            VStack(spacing: 14) {
                 if let account = session.account {
-                    Avatar(account.user, size: 84)
+                    Avatar(account.user, size: 72)
                     Text(account.user.handle).font(.system(.title3, design: .rounded).weight(.semibold))
                     PinTiles(pin: account.pin ?? "", height: 58)
                         .contextMenu {
@@ -211,6 +211,7 @@ struct MyPinView: View {
                         }
                     Text("Quien tenga tu PIN o tu usuario puede enviarte una solicitud. Tú decides si la aceptas.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 12) {
                         ShareLink(item: "Añádeme en Connectify. Mi usuario es \(account.user.handle) y mi PIN es \(account.pin ?? "").") {
                             Label("Compartir", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
@@ -222,9 +223,10 @@ struct MyPinView: View {
                     .controlSize(.large)
                     .buttonBorderShape(.capsule)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
-            .padding(24)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
             .navigationTitle("Mi PIN")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }

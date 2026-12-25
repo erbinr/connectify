@@ -330,7 +330,7 @@ struct AppearanceSettingsView: View {
                                 .animation(.snappy(duration: 0.2), value: selected)
                         }
                         .buttonStyle(PressStyle(scale: 0.85))
-                        .accessibilityLabel("Color \(hex)")
+                        .accessibilityLabel(zip(Theme.palette, Theme.paletteNames).first { $0.0 == hex }?.1 ?? hex)
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }

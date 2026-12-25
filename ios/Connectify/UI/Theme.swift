@@ -4,6 +4,8 @@ import SwiftUI
 enum Theme {
     /// The colours a person can pick for their name and their initials.
     static let palette = ["#2f80ed", "#27ae60", "#eb5757", "#f2994a", "#9b51e0", "#00a8a8", "#d6336c", "#5c6bc0"]
+    /// The same colours, as VoiceOver says them.
+    static let paletteNames = ["Azul", "Verde", "Rojo", "Naranja", "Morado", "Turquesa", "Magenta", "Índigo"]
 
     /// What the server gives to an account that has not picked a colour. Everybody would look the same with it.
     private static let unchosen = "#2aabee"

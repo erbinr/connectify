@@ -27,7 +27,7 @@ struct PinTiles: View {
             .font(.system(size: height * 0.5, weight: .bold, design: .rounded))
             .foregroundStyle(letter ? .white : .primary)
             .contentTransition(.numericText())
-            .frame(maxWidth: height * 0.84)
+            .frame(minWidth: height * 0.62, maxWidth: height * 0.84)
             .frame(height: height)
             .background(letter ? Theme.brand : Color(.tertiarySystemFill), in: shape)
             .overlay { shape.strokeBorder(Color.accentColor, lineWidth: waiting ? 2 : 0) }
