@@ -10,6 +10,7 @@ struct OnboardingView: View {
 
     @Environment(AppSession.self) private var session
     @State private var username = ""
+    @State private var typedUsername = ""
     @State private var displayName = ""
     @State private var birthDate = Calendar.current.date(byAdding: .year, value: -18, to: Date()) ?? Date()
     @State private var pickedBirthDate = false
@@ -35,14 +36,11 @@ struct OnboardingView: View {
                 Section {
                     HStack(spacing: 2) {
                         Text("@").foregroundStyle(.secondary)
-                        TextField("usuario", text: $username)
+                        TextField("usuario", text: $typedUsername)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.asciiCapable)
-                            .onChange(of: username) { _, value in
-                                let clean = Rules.cleanUsername(value)
-                                if clean != value { username = clean }
-                            }
+                            .cleaned($typedUsername, into: $username, Rules.cleanUsername)
                         switch availability {
                         case .checking: ProgressView()
                         case .free: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)

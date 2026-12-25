@@ -244,6 +244,8 @@ struct MessageRow: View, Equatable {
                 }
             }
             .controlGroupStyle(.palette)
+            // A palette stays open by itself after a tap.
+            .menuActionDismissBehavior(.enabled)
             if row.canReply {
                 Button { actions.reply(message) } label: { Label("Responder", systemImage: "arrowshape.turn.up.left") }
             }

@@ -40,12 +40,14 @@ struct PinTiles: View {
 struct PinField: View {
     @Binding var pin: String
     var focused: FocusState<Bool>.Binding
+    @State private var typed = ""
 
     var body: some View {
         PinTiles(pin: pin, cursor: focused.wrappedValue ? pin.count : nil)
             .accessibilityHidden(true)
             .overlay {
-                TextField("PIN de tu contacto", text: $pin)
+                TextField("", text: $typed)
+                    .accessibilityLabel("PIN de tu contacto")
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .keyboardType(.asciiCapable)
@@ -54,11 +56,27 @@ struct PinField: View {
                     .tint(.clear)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
-                    .onChange(of: pin) { _, value in
-                        let clean = Rules.cleanPin(value)
-                        if clean != value { pin = clean }
-                    }
+                    .cleaned($typed, into: $pin, Rules.cleanPin)
             }
             .onTapGesture { focused.wrappedValue = true }
+    }
+}
+
+extension View {
+    /// Gives out what is typed already clean, and tidies the field itself only when the typing pauses.
+    /// Rewriting a field on every key loses the letters that come in the meantime.
+    func cleaned(_ typed: Binding<String>, into value: Binding<String>, _ clean: @escaping (String) -> String) -> some View {
+        onChange(of: typed.wrappedValue) { _, text in
+            let result = clean(text)
+            if result != value.wrappedValue { value.wrappedValue = result }
+        }
+        .onChange(of: value.wrappedValue, initial: true) { _, result in
+            if clean(typed.wrappedValue) != result { typed.wrappedValue = result }
+        }
+        .task(id: typed.wrappedValue) {
+            try? await Task.sleep(for: .milliseconds(400))
+            let result = clean(typed.wrappedValue)
+            if !Task.isCancelled, result != typed.wrappedValue { typed.wrappedValue = result }
+        }
     }
 }

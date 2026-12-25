@@ -547,13 +547,14 @@ final class AppSession {
             if (try? await sync.backfill(conversationId, limit: Self.pageSize)) != nil {
                 let saved = await store.page(in: conversationId, limit: Self.pageSize).filter { !isGone($0) }
                 let opened = await messenger.open(saved, in: conversation(conversationId) ?? chat)
-                threads[conversationId]?.messages = merge(threads[conversationId]?.messages ?? [], with: opened)
+                add(opened, to: conversationId)
                 threads[conversationId]?.loaded = true
             }
         } else {
             threads[conversationId]?.loaded = true
         }
-        threads[conversationId]?.hasMore = await hasOlder(conversationId)
+        let more = await hasOlder(conversationId)
+        threads[conversationId]?.hasMore = more
         await pullChanges()
         await saveKeys()
         // Last, and seldom: drop what this phone still has and the server no longer does.
@@ -571,8 +572,16 @@ final class AppSession {
             page = await store.page(in: conversationId, before: oldest.seq, limit: Self.pageSize)
         }
         let opened = await messenger.open(page.filter { !isGone($0) }, in: chat)
-        threads[conversationId]?.messages = merge(threads[conversationId]?.messages ?? [], with: opened)
-        threads[conversationId]?.hasMore = await hasOlder(conversationId)
+        add(opened, to: conversationId)
+        let more = await hasOlder(conversationId)
+        threads[conversationId]?.hasMore = more
+    }
+
+    /// The new list is worked out before writing. `threads[id]?.x = …` opens the write first and only
+    /// then looks at the right side, so reading `threads` or waiting there stops the app.
+    private func add(_ opened: [ChatMessage], to conversationId: String) {
+        guard let current = threads[conversationId]?.messages else { return }
+        threads[conversationId]?.messages = merge(current, with: opened)
     }
 
     /// One list, oldest first, with the newer copy of each message winning.
@@ -1191,8 +1200,10 @@ final class AppSession {
                   let member = conversations[index].members.firstIndex(where: { $0.id == userId }) else { return }
             conversations[index].members[member].lastDeliveredAt = delivered
             conversations[index].members[member].lastReadAt = read
-            if userId == me, read != nil, conversationId != activeConversationId {
-                // Read on another device of mine.
+            let last = conversations[index].lastMessage?.createdAt ?? .distantPast
+            if userId == me, let read, read >= last, conversationId != activeConversationId {
+                // Read on another device of mine. The date has to reach the last message: this also
+                // comes for a plain "it arrived", with the date of the last time I did read.
                 conversations[index].unread = 0
                 updateBadge()
             }

@@ -117,6 +117,7 @@ struct AddContactView: View {
     @State private var mode: Mode = .pin
     @State private var pin = ""
     @State private var username = ""
+    @State private var typedUsername = ""
     @State private var problem: String?
     @FocusState private var focused: Bool
 
@@ -141,14 +142,11 @@ struct AddContactView: View {
                     } else {
                         HStack(spacing: 2) {
                             Text("@").foregroundStyle(.secondary)
-                            TextField("usuario", text: $username)
+                            TextField("usuario", text: $typedUsername)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .focused($focused)
-                                .onChange(of: username) { _, value in
-                                    let clean = Rules.cleanUsername(value)
-                                    if clean != value { username = clean }
-                                }
+                                .cleaned($typedUsername, into: $username, Rules.cleanUsername)
                         }
                     }
                 } footer: {
