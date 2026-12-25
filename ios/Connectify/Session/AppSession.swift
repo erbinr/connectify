@@ -228,6 +228,7 @@ final class AppSession {
         presence = [:]
         keyChanges = [:]
         drafts = [:]
+        Transcripts.shared.forgetAll()
         lastTypingSent = [:]
         backfill?.cancel()
         backfill = nil
@@ -257,6 +258,7 @@ final class AppSession {
         if let saved = await disk.load(Contacts.self, from: "contacts.json") { contacts = saved }
         pending = await disk.load([PendingMessage].self, from: "outbox.json") ?? []
         drafts = await disk.load([String: String].self, from: "drafts.json") ?? [:]
+        await Transcripts.shared.load(from: disk)
         await openSavedThreads()
         startSocket()
         await refresh()
@@ -395,6 +397,11 @@ final class AppSession {
     }
 
     private static let pageSize = 60
+
+    /// The account as the server has just answered it.
+    func adopt(account fresh: Account) async {
+        await accept(fresh)
+    }
 
     func refreshAccount() async {
         if let fresh = try? await api.me() { await accept(fresh) }
@@ -1246,6 +1253,7 @@ final class AppSession {
         pending.removeAll { $0.clientId == message.clientId }
         typing[chat.id]?[message.senderId] = nil
         guard isNew, message.senderId != me else { return }
+        if case .voice(let item) = message.body { Transcripts.shared.consider(item, in: chat.id, session: self) }
         if activeConversationId == chat.id, UIApplication.shared.applicationState == .active {
             Task { try? await api.mark(chat.id, read: true) }
         } else {

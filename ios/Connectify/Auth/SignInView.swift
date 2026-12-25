@@ -8,6 +8,8 @@ struct SignInView: View {
     @State private var apart: CGFloat = 1
     @State private var nonce = Nonce.make()
     @State private var google = GoogleSignIn()
+    @State private var passkeys = PasskeyAuth()
+    @State private var choosingPasskey = false
     @State private var busy = false
     @State private var devName = ""
 
@@ -54,6 +56,24 @@ struct SignInView: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(PressStyle())
+                }
+
+                if session.config?.passkeyDomain != nil {
+                    Button {
+                        choosingPasskey = true
+                    } label: {
+                        Label("Continuar con passkey", systemImage: "person.badge.key.fill")
+                            .font(.system(size: 20, weight: .medium))
+                            .frame(maxWidth: .infinity, minHeight: 54)
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.6), lineWidth: 1.5))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressStyle())
+                    .confirmationDialog("Entra con Face ID, sin contraseña ni correo.", isPresented: $choosingPasskey, titleVisibility: .visible) {
+                        Button("Ya tengo una passkey") { enterWithPasskey() }
+                        Button("Crear una cuenta con passkey") { createWithPasskey() }
+                        Button("Cancelar", role: .cancel) {}
+                    }
                 }
 
                 if AppConfig.allowsDevelopmentSignIn {
@@ -109,6 +129,29 @@ struct SignInView: View {
             }
         case .failure(let error):
             if (error as? ASAuthorizationError)?.code != .canceled { session.notice = "Apple no ha completado el inicio de sesión." }
+        }
+    }
+
+    private func enterWithPasskey() {
+        run {
+            let challenge = try await session.api.passkeyChallenge(register: false)
+            let signed = try await passkeys.sign(challenge)
+            return try await session.api.signInWithPasskey(
+                challenge: challenge.challenge, credentialId: signed.credentialId, clientDataJSON: signed.clientDataJSON,
+                authenticatorData: signed.authenticatorData, signature: signed.signature, device: UIDevice.current.name
+            )
+        }
+    }
+
+    private func createWithPasskey() {
+        run {
+            let challenge = try await session.api.passkeyChallenge(register: true)
+            // The account has no username yet: the date tells this passkey apart in Passwords.
+            let name = "Connectify · \(Date().formatted(date: .abbreviated, time: .omitted))"
+            let made = try await passkeys.create(for: challenge, name: name)
+            return try await session.api.registerWithPasskey(
+                challenge: challenge.challenge, clientDataJSON: made.clientDataJSON, attestationObject: made.attestationObject, device: UIDevice.current.name
+            )
         }
     }
 

@@ -116,9 +116,16 @@ struct MessageRow: View, Equatable {
                 }
             if let caption, !caption.isEmpty { textWithMeta(caption) }
         case .voice(let item):
-            HStack(alignment: .bottom, spacing: 8) {
-                VoiceBubble(item: item, tint: row.mine ? .white : .accentColor, icon: row.mine ? Theme.outgoingBubble : .white)
-                meta
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .bottom, spacing: 8) {
+                    VoiceBubble(item: item, tint: row.mine ? .white : .accentColor, icon: row.mine ? Theme.outgoingBubble : .white)
+                    meta
+                }
+                TranscriptLine(item: item)
+            }
+            // Covers the notes that arrived while the app was closed.
+            .task(id: item.id) {
+                if !row.mine { Transcripts.shared.consider(item, in: row.message.conversationId, session: session) }
             }
         case .unsent:
             placeholder("Mensaje eliminado", icon: "nosign")

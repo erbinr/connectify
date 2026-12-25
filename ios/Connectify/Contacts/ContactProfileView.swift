@@ -49,6 +49,9 @@ struct ContactProfileView: View {
                 if !current.bio.isEmpty {
                     Section { Text(current.bio) }
                 }
+                if friend != nil, let chat {
+                    TranscribeToggle(conversationId: chat.id)
+                }
                 if session.keyChanges[current.id] != nil {
                     Section {
                         Label("Su clave de cifrado cambió hace poco. Suele pasar al estrenar teléfono. Si te extraña, confírmalo por otro medio.", systemImage: "key.viewfinder")
@@ -157,6 +160,7 @@ struct GroupInfoView: View {
                             Label("Silenciar", systemImage: "bell.slash")
                         }
                     }
+                    TranscribeToggle(conversationId: chat.id)
                     Section("Miembros") {
                         if chat.members.count < 50 {
                             Button { adding = true } label: { Label("Añadir miembros", systemImage: "person.badge.plus") }

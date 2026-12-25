@@ -413,6 +413,8 @@ public struct ServerConfig: Codable, Sendable, Equatable {
     public var minAge: Int
     public var contactEmail: String?
     public var googleClientIds: [String]
+    /// The domain passkeys belong to. Nil when the server has none set up.
+    public var passkeyDomain: String?
     public var maxBlobBytes: Int
     public var maxAvatarBytes: Int
 }

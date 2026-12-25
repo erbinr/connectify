@@ -34,6 +34,13 @@ struct SettingsView: View {
                     } footer: {
                         Text("Compártelo para que te añadan a sus contactos.")
                     }
+                    if session.canSuggestPasskey {
+                        Section {
+                            NavigationLink { AccountSettingsView() } label: { Label("Entrar con Face ID: añade una passkey", systemImage: "person.badge.key") }
+                        } footer: {
+                            Text("Sin contraseña y sin depender de Apple o Google para entrar.")
+                        }
+                    }
                     Section {
                         NavigationLink { PrivacySettingsView() } label: { Label("Privacidad y seguridad", systemImage: "lock") }
                         NavigationLink { NotificationSettingsView() } label: { Label("Notificaciones", systemImage: "bell") }
@@ -341,13 +348,62 @@ struct AccountSettingsView: View {
     @Environment(AppSession.self) private var session
     @State private var confirming = false
     @State private var typed = ""
+    @State private var passkeyAuth = PasskeyAuth()
+    @State private var passkeys: [APIClient.Passkey] = []
+    @State private var addingPasskey = false
+
+    private func loadPasskeys() async {
+        guard session.account?.providers.contains("passkey") == true else {
+            passkeys = []
+            return
+        }
+        if let fresh = try? await session.api.passkeys() { passkeys = fresh }
+    }
 
     var body: some View {
         Form {
             if let account = session.account {
                 Section("Entras con") {
-                    ForEach(account.providers, id: \.self) { provider in
+                    ForEach(account.providers.filter { $0 != "passkey" }, id: \.self) { provider in
                         Label(provider == "apple" ? "Apple" : "Google", systemImage: provider == "apple" ? "apple.logo" : "g.circle")
+                    }
+                    ForEach(passkeys) { passkey in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Passkey", systemImage: "person.badge.key")
+                            Text([passkey.deviceName, "creada el \(passkey.createdAt.formatted(date: .abbreviated, time: .omitted))"].compactMap { $0 }.joined(separator: ", "))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .swipeActions {
+                            // The server refuses to take off the only way left to sign in.
+                            Button("Quitar", role: .destructive) {
+                                Task {
+                                    await session.removePasskey(passkey.id)
+                                    await loadPasskeys()
+                                }
+                            }
+                        }
+                    }
+                }
+                if session.config?.passkeyDomain != nil, passkeys.count < 10 {
+                    Section {
+                        Button {
+                            addingPasskey = true
+                            Task {
+                                await session.addPasskey(with: passkeyAuth)
+                                await loadPasskeys()
+                                addingPasskey = false
+                            }
+                        } label: {
+                            HStack {
+                                Label(passkeys.isEmpty ? "Añadir una passkey" : "Añadir otra passkey", systemImage: "plus")
+                                Spacer()
+                                if addingPasskey { ProgressView() }
+                            }
+                        }
+                        .disabled(addingPasskey)
+                    } footer: {
+                        Text("Con una passkey entras con Face ID, sin contraseña. Se guarda en tu llavero de iCloud y llega sola a tus otros dispositivos de Apple.")
                     }
                 }
                 Section {
@@ -359,6 +415,7 @@ struct AccountSettingsView: View {
         }
         .navigationTitle("Cuenta")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await loadPasskeys() }
         .alert("¿Eliminar tu cuenta?", isPresented: $confirming) {
             TextField("Escribe ELIMINAR", text: $typed).textInputAutocapitalization(.characters)
             Button("Eliminar cuenta", role: .destructive) {

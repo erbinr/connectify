@@ -96,6 +96,78 @@ public final class APIClient: Sendable {
         return try await opened(post("auth/google", Body(idToken: idToken, device: device), authorized: false))
     }
 
+    // MARK: Passkeys
+
+    /// What the phone needs to make or use a passkey. Good once and for five minutes.
+    public struct PasskeyChallenge: Decodable, Sendable {
+        /// base64url
+        public var challenge: String
+        public var rpId: String
+        public var userId: String?
+        public var username: String?
+        public var displayName: String?
+        /// Passkeys the account already has (base64url): the phone must not make a second one.
+        public var exclude: [String]?
+    }
+
+    public struct Passkey: Decodable, Sendable, Identifiable, Equatable {
+        public var id: String
+        public var deviceName: String?
+        public var createdAt: Date
+        public var lastUsedAt: Date?
+    }
+
+    /// `register` true to open a new account with a passkey, false to enter one that has it.
+    public func passkeyChallenge(register: Bool) async throws -> PasskeyChallenge {
+        struct Body: Encodable { var kind: String }
+        return try await post("auth/passkey/challenge", Body(kind: register ? "register" : "login"), authorized: false)
+    }
+
+    struct PasskeyCreated: Encodable {
+        var challenge: String
+        var clientDataJSON: String
+        var attestationObject: String
+        var device: String?
+    }
+
+    /// Everything here travels as base64url, as the phone's passkey sheet hands it over.
+    public func registerWithPasskey(challenge: String, clientDataJSON: String, attestationObject: String, device: String?) async throws -> SignIn {
+        try await opened(post("auth/passkey/register", PasskeyCreated(challenge: challenge, clientDataJSON: clientDataJSON, attestationObject: attestationObject, device: device), authorized: false))
+    }
+
+    public func signInWithPasskey(challenge: String, credentialId: String, clientDataJSON: String, authenticatorData: String, signature: String, device: String?) async throws -> SignIn {
+        struct Body: Encodable {
+            var challenge: String
+            var credentialId: String
+            var clientDataJSON: String
+            var authenticatorData: String
+            var signature: String
+            var device: String?
+        }
+        return try await opened(post("auth/passkey/login", Body(challenge: challenge, credentialId: credentialId, clientDataJSON: clientDataJSON, authenticatorData: authenticatorData, signature: signature, device: device), authorized: false))
+    }
+
+    /// To add a passkey to the account that is signed in.
+    public func myPasskeyChallenge() async throws -> PasskeyChallenge {
+        try await post("me/passkeys/challenge", Empty())
+    }
+
+    public func addPasskey(challenge: String, clientDataJSON: String, attestationObject: String, device: String?) async throws -> Account {
+        let answer: AccountAnswer = try await post("me/passkeys", PasskeyCreated(challenge: challenge, clientDataJSON: clientDataJSON, attestationObject: attestationObject, device: device))
+        return answer.user
+    }
+
+    public func passkeys() async throws -> [Passkey] {
+        struct Answer: Decodable { var passkeys: [Passkey] }
+        let answer: Answer = try await get("me/passkeys")
+        return answer.passkeys
+    }
+
+    public func removePasskey(_ id: String) async throws -> Account {
+        let answer: AccountAnswer = try await send("DELETE", "me/passkeys/\(id)")
+        return answer.user
+    }
+
     /// Only against a development server (`npm run dev`), which has no Apple or Google.
     public func signInForDevelopment(subject: String, device: String? = nil) async throws -> SignIn {
         struct Body: Encodable {
