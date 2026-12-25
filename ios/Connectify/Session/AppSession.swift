@@ -390,9 +390,9 @@ final class AppSession {
     }
 
     /// Whether there is anything older than what the chat shows, here or on the server.
-    private func hasOlder(_ conversationId: String) async -> Bool {
+    private func hasOlder(_ conversationId: String, than seq: Int? = nil) async -> Bool {
         if await !sync.isWhole(conversationId) { return true }
-        guard let oldest = threads[conversationId]?.messages.first?.seq, let stored = await store.oldestSeq(in: conversationId) else { return false }
+        guard let oldest = seq ?? threads[conversationId]?.messages.first?.seq, let stored = await store.oldestSeq(in: conversationId) else { return false }
         return stored < oldest
     }
 
@@ -579,8 +579,9 @@ final class AppSession {
             page = await store.page(in: conversationId, before: oldest.seq, limit: Self.pageSize)
         }
         let opened = await messenger.open(page.filter { !isGone($0) }, in: chat)
+        let more = await hasOlder(conversationId, than: page.first?.seq)
+        // All in one step: the list asks for the next page as soon as it sees this one.
         add(opened, to: conversationId)
-        let more = await hasOlder(conversationId)
         threads[conversationId]?.hasMore = more
     }
 

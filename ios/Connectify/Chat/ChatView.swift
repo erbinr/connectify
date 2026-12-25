@@ -120,7 +120,13 @@ private struct MessageList: View {
                 if thread?.loaded == true, thread?.hasMore == true {
                     ProgressView()
                         .padding()
-                        .task(id: rows.first?.id) { await session.loadOlder(conversationId) }
+                        .task(id: rows.first?.id) {
+                            // Stops by itself when a page arrives. Without network, tries again.
+                            while !Task.isCancelled {
+                                await session.loadOlder(conversationId)
+                                try? await Task.sleep(for: .seconds(2))
+                            }
+                        }
                 } else if thread?.loaded == true {
                     EncryptionNote(group: conversation?.isGroup == true)
                 }
