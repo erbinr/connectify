@@ -142,6 +142,7 @@ export function privacyPage(email: string | undefined): string {
 <h2>Cómo borrar tu cuenta y tus datos</h2>
 <p>En la app: Ajustes, Cuenta, Eliminar cuenta. Se borran en el momento tu perfil, tus mensajes, tus fotos, tus notas de voz, tus contactos y tus sesiones, y se revoca el acceso con Apple. No se puede deshacer.</p>
 <p>Las denuncias que otras personas hayan hecho sobre ti se conservan sin tu cuenta, con el contenido denunciado, para evitar abusos. Las denuncias que hiciste tú se conservan sin tu nombre.</p>
+<p>Si creaste la clave de un grupo, queda guardada la clave pública con la que se selló, sin tu cuenta ni tu nombre, para que los demás miembros puedan seguir leyendo sus propios mensajes.</p>
 <p>Si no puedes entrar en la app, escribe a ${contact(email)} y la borramos nosotros.</p>
 
 <h2>Tus derechos</h2>

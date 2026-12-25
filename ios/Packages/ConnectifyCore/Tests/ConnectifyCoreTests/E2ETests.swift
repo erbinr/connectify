@@ -140,4 +140,14 @@ final class E2ETests: XCTestCase {
         XCTAssertEqual(E2E.Identity(privateKey: fresh.privateKey)?.publicKey, fresh.publicKey)
         XCTAssertNil(E2E.Identity(privateKey: Data([1, 2, 3])))
     }
+
+    func testAnotherKeyUnderTheSameVersionIsAChange() {
+        var book = KeyBook()
+        func user(_ key: String, _ version: Int) -> User { User(id: "ana", username: "ana", displayName: "Ana", publicKey: key, keyVersion: version) }
+        XCTAssertFalse(book.learn(user("uno", 1)), "the first one is not a change")
+        XCTAssertFalse(book.learn(user("uno", 1)))
+        XCTAssertTrue(book.learn(user("otra", 1)), "swapped without raising the version")
+        XCTAssertTrue(book.learn(user("dos", 2)))
+        XCTAssertFalse(book.learn(user("dos", 2)))
+    }
 }

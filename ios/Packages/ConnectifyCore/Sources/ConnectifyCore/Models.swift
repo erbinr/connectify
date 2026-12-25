@@ -384,8 +384,10 @@ public struct Conversation: Codable, Sendable, Equatable, Identifiable {
 
 public struct GroupKeyEntry: Codable, Sendable, Equatable {
     public var epoch: Int
-    /// Who made that key and sealed this copy.
-    public var wrappedBy: String
+    /// Who made that key and sealed this copy. Nil once that person deleted the account.
+    public var wrappedBy: String?
+    /// The public key it was sealed with, as the server noted it then.
+    public var wrapperKey: String?
     public var wrappedKey: String
 }
 

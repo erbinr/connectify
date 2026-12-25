@@ -403,7 +403,10 @@ export function createApp(resolve: (c: Context) => Deps | null) {
 
   v1.delete('/me', async (c) => {
     const deps = c.get('deps')
+    const me = await authed(c, 'cx_me', { p_ttl_s: SESSION_TTL_SECONDS })
     const result = await authed(c, 'cx_delete_account')
+    const userId = (me.user as { id: string }).id
+    deps.defer(deps.live.forget(userId).catch((error) => logError(deps, 'account.delete.live', error)))
     // Apple asks that deleting the account also revokes its grant.
     const keys = appleKeys(deps.env)
     const sealed = Array.isArray(result.appleRefreshTokens) ? (result.appleRefreshTokens as string[]) : []

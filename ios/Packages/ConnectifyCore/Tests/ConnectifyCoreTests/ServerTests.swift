@@ -270,6 +270,66 @@ final class ServerTests: XCTestCase {
         await refused("not_found") { _ = try await beto.api.requestFriend(username: ana.user.username) }
     }
 
+    /// A new iPhone with the key from iCloud and nothing else: whoever made the group key is gone.
+    func testANewPhoneReadsAGroupAfterItsKeyMakerLeft() async throws {
+        let ana = try await phone("ana")
+        let beto = try await phone("beto")
+        let carla = try await phone("carla")
+        try await befriend(ana, beto)
+        try await befriend(ana, carla)
+        let group = try await ana.messenger.createGroup(title: "Mudanza", avatarEmoji: nil, members: [beto.user, carla.user])
+        _ = try await beto.messenger.send(.text("Llevo cajas"), to: try await beto.api.conversation(group.id), clientId: UUID().uuidString)
+        try await ana.api.deleteAccount()
+
+        let fresh = Messenger(api: carla.api, account: carla.account, identity: carla.identity)
+        let chat = try await carla.api.conversation(group.id)
+        let read = await fresh.open(try await carla.api.messages(in: group.id).messages, in: chat)
+        XCTAssertEqual(read.map(\.body), [.text("Llevo cajas")])
+        // That key is only for reading: even if the group were not marked, writing makes a new one.
+        let memory = await fresh.snapshot()
+        XCTAssertEqual(memory.readOnly?[group.id], [1])
+        var unmarked = chat
+        unmarked.needsRotation = false
+        let sent = try await fresh.send(.text("Yo la furgoneta"), to: unmarked, clientId: UUID().uuidString)
+        XCTAssertEqual(sent.sealed.epoch, 2)
+        XCTAssertEqual(sent.conversation?.epoch, 2)
+        let forBeto = await beto.messenger.open(try await beto.api.messages(in: group.id).messages, in: try await beto.api.conversation(group.id))
+        XCTAssertEqual(forBeto.map(\.body), [.text("Yo la furgoneta"), .text("Llevo cajas")])
+    }
+
+    /// The owner's screen still shows the old key of a member who changed phone.
+    func testAddingSomebodyUsesTheKeysOfNow() async throws {
+        let ana = try await phone("ana")
+        let beto = try await phone("beto")
+        let carla = try await phone("carla")
+        try await befriend(ana, beto)
+        try await befriend(ana, carla)
+        let stale = try await ana.messenger.createGroup(title: "Cena", avatarEmoji: nil, members: [beto.user])
+        let identity = E2E.Identity()
+        let account = try await beto.api.setPublicKey(identity.publicKey)
+        let renewed = Messenger(api: beto.api, account: account, identity: identity)
+
+        let group = try await ana.messenger.addMembers([carla.user], to: stale)
+        _ = try await ana.messenger.send(.text("A las nueve"), to: group, clientId: UUID().uuidString)
+        let read = await renewed.open(try await beto.api.messages(in: group.id).messages, in: try await beto.api.conversation(group.id))
+        XCTAssertEqual(read.map(\.body), [.text("A las nueve")])
+    }
+
+    func testAReactionAfterAKeyChangeShows() async throws {
+        let ana = try await phone("ana")
+        let beto = try await phone("beto")
+        try await befriend(ana, beto)
+        var chat = try await ana.api.openDirect(with: beto.account.id)
+        let sent = try await ana.messenger.send(.text("antes"), to: chat, clientId: UUID().uuidString)
+        _ = try await beto.api.setPublicKey(E2E.Identity().publicKey)
+        chat = try await ana.api.conversation(chat.id)
+        await ana.messenger.learn([chat])
+        let sealed = try await ana.messenger.react("👍", to: sent.message, in: chat)
+        let opened = await ana.messenger.open(sealed, in: chat)
+        XCTAssertEqual(opened.body, .text("antes"))
+        XCTAssertEqual(opened.reactions, [.init(userId: ana.account.id, emoji: "👍")])
+    }
+
     func testProfile() async throws {
         let ana = try await phone("ana")
         var account = try await ana.api.updateProfile(.init(displayName: "Ana María", bio: "Hola 👋", showLastSeen: false))

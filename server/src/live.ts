@@ -11,6 +11,8 @@ export interface Live {
   /** watcher: that account is told when this one comes and goes, for two minutes. */
   presence(userId: string, watcher: string | null): Promise<Presence>
   connect(userId: string, request: Request): Promise<Response>
+  /** The account is gone: closes its connections and erases what was noted about it. */
+  forget(userId: string): Promise<void>
 }
 
 export class InboxLive implements Live {
@@ -39,6 +41,12 @@ export class InboxLive implements Live {
     return (await response.json()) as Presence
   }
 
+  async forget(userId: string): Promise<void> {
+    const response = await this.stub(userId).fetch(`${INBOX_ORIGIN}/forget`, { method: 'POST' })
+    await response.body?.cancel()
+    if (!response.ok) throw new Error(`Inbox respondió ${response.status}`)
+  }
+
   connect(userId: string, request: Request): Promise<Response> {
     const headers = new Headers({ upgrade: request.headers.get('upgrade') ?? '', [OWNER_HEADER]: userId })
     for (const name of ['connection', 'sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol', 'sec-websocket-extensions']) {
@@ -52,6 +60,7 @@ export class InboxLive implements Live {
 export class MemoryLive implements Live {
   readonly sent: Array<{ userId: string; event: LiveEvent; transient: boolean }> = []
   readonly online = new Set<string>()
+  readonly forgotten: string[] = []
 
   async deliver(userId: string, events: LiveEvent[], transient = false): Promise<void> {
     for (const event of events) this.sent.push({ userId, event, transient })
@@ -63,6 +72,10 @@ export class MemoryLive implements Live {
 
   async connect(): Promise<Response> {
     return Response.json({ error: 'WebSocket no disponible aquí.' }, { status: 501 })
+  }
+
+  async forget(userId: string): Promise<void> {
+    this.forgotten.push(userId)
   }
 
   /** Events of one type that reached one account, oldest first. */

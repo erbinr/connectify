@@ -150,6 +150,7 @@ describe('cuenta', () => {
     const files = world.storage.files.size
     const gone = await world.api('DELETE', '/v1/me', { token: hugo.token })
     expect(gone).toEqual({ ok: true })
+    expect(world.live.forgotten).toEqual([hugo.id])
     expect(world.storage.files.size).toBe(files - 1)
     expect((await world.refused('GET', '/v1/me', { token: hugo.token })).status).toBe(401)
     for (const table of ['profiles', 'identities', 'sessions', 'messages', 'media']) {
