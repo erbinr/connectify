@@ -70,6 +70,32 @@ final class MessageStoreTests: XCTestCase {
         XCTAssertNil(note)
     }
 
+    func testAnEmptiedChatShowsNothingOldEvenIfItArrivesLate() async {
+        let store = store()
+        await store.put((1...10).map { message($0) })
+        await store.setFloor(10, of: "chat-a")
+        // An answer that was already on its way, and one written afterwards.
+        await store.put([message(9), message(11)])
+        var shown = await store.page(in: "chat-a").map(\.seq)
+        XCTAssertEqual(shown, [11])
+        // The server refused: everything is still here.
+        await store.setFloor(nil, of: "chat-a")
+        shown = await store.page(in: "chat-a").map(\.seq)
+        XCTAssertEqual(shown, Array(1...11))
+    }
+
+    func testADamagedFileIsMadeAgain() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("messages.db")
+        try Data(repeating: 7, count: 9000).write(to: file)
+        let store = MessageStore(file: file, key: E2E.newGroupKey())
+        await store.put([message(1)])
+        let count = await store.count(in: "chat-a")
+        XCTAssertEqual(count, 1)
+    }
+
     func testTheFileShowsNoMessageAndNeedsTheKey() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }

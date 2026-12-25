@@ -579,7 +579,7 @@ public final class APIClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await answered(request)
+            (data, response) = try await reach(request)
         } catch let error as URLError where error.code == .timedOut {
             throw APIError.timeout
         } catch is CancellationError {
@@ -598,19 +598,35 @@ public final class APIClient: Sendable {
         return (data, http.statusCode)
     }
 
-    /// After a while in the background the system has closed the connections the app had open,
-    /// and the first request finds that out by failing. A second try opens a new one.
-    /// Asking twice is safe: a message carries its own id, and the other routes set a state.
-    private func answered(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        do {
-            return try await http.data(for: request)
-        } catch let error as URLError where Self.droppedConnection.contains(error.code) {
-            try await Task.sleep(nanoseconds: 250_000_000)
-            return try await http.data(for: request)
+    static let retryPausesMs = [300, 1200]
+
+    /// iOS cuts the open connections of an app that goes to the background, and the first request after
+    /// coming back finds out by failing. Trying again gets a new connection, and nobody has to know.
+    private func reach(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        // A message carries a client id and the server drops the second copy, so it can go twice too.
+        let repeatable = request.httpMethod != "POST" || request.url?.path.hasSuffix("/messages") == true
+        var attempt = 0
+        while true {
+            let start = Date()
+            do {
+                return try await http.data(for: request)
+            } catch let error as URLError where attempt < Self.retryPausesMs.count {
+                switch error.code {
+                case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                    break // It never left the phone: safe for any request.
+                case .networkConnectionLost, .secureConnectionFailed:
+                    guard repeatable else { throw error }
+                case .timedOut:
+                    // Far more time than allowed went by: the app was asleep, the server was not slow.
+                    guard repeatable, Date().timeIntervalSince(start) > request.timeoutInterval + 5 else { throw error }
+                default:
+                    throw error
+                }
+                try await Task.sleep(for: .milliseconds(Self.retryPausesMs[attempt]))
+                attempt += 1
+            }
         }
     }
-
-    private static let droppedConnection: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed, .dnsLookupFailed, .cannotFindHost, .notConnectedToInternet]
 
     private func signedOut() {
         sessions.clear()

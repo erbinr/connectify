@@ -29,6 +29,8 @@ public actor MessageStore {
     }
 
     private let connection = Connection()
+    /// Only in memory: if the app closes before the server accepts, the server's word is what counts.
+    private var floors: [String: Int] = [:]
     private let key: SymmetricKey
     private var db: OpaquePointer? { connection.db }
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -39,28 +41,37 @@ public actor MessageStore {
         if let file {
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
-        var handle: OpaquePointer?
+        if !Self.start(connection, file) {
+            // A damaged file is only a copy: it is made again from the server.
+            sqlite3_close(connection.db)
+            connection.db = nil
+            if let file { for tail in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: file.path + tail) } }
+            _ = Self.start(connection, file)
+        }
+        if var file {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? file.setResourceValues(values)
+        }
+    }
+
+    private static func start(_ connection: Connection, _ file: URL?) -> Bool {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        if sqlite3_open_v2(file?.path ?? ":memory:", &handle, flags, nil) != SQLITE_OK {
-            sqlite3_close(handle)
-            handle = nil
-        }
-        if let handle {
-            sqlite3_exec(handle, """
-                pragma journal_mode = wal;
-                pragma synchronous = normal;
-                create table if not exists messages (
-                    id text primary key,
-                    conversation text not null,
-                    seq integer not null,
-                    created real not null,
-                    body blob not null
-                ) without rowid;
-                create unique index if not exists messages_order on messages (conversation, seq);
-                create table if not exists notes (name text primary key, value text not null) without rowid;
-                """, nil, nil, nil)
-        }
-        connection.db = handle
+        guard sqlite3_open_v2(file?.path ?? ":memory:", &connection.db, flags, nil) == SQLITE_OK else { return false }
+        return sqlite3_exec(connection.db, """
+            pragma journal_mode = wal;
+            pragma synchronous = normal;
+            pragma secure_delete = on;
+            create table if not exists messages (
+                id text primary key,
+                conversation text not null,
+                seq integer not null,
+                created real not null,
+                body blob not null
+            ) without rowid;
+            create unique index if not exists messages_order on messages (conversation, seq);
+            create table if not exists notes (name text primary key, value text not null) without rowid;
+            """, nil, nil, nil) == SQLITE_OK
     }
 
     // MARK: Messages
@@ -84,8 +95,8 @@ public actor MessageStore {
 
     /// Up to `limit` messages of a chat, older than `seq` when given. Oldest first.
     public func page(in conversationId: String, before seq: Int? = nil, limit: Int = 60) -> [SealedMessage] {
-        let rows = query("select id, body from messages where conversation = ?1 and seq < ?2 order by seq desc limit ?3",
-                         [.text(conversationId), .int(seq ?? Int.max), .int(limit)])
+        let rows = query("select id, body from messages where conversation = ?1 and seq < ?2 and seq > ?4 order by seq desc limit ?3",
+                         [.text(conversationId), .int(seq ?? Int.max), .int(limit), .int(floor(of: conversationId))])
         return rows.reversed().compactMap(open)
     }
 
@@ -111,6 +122,16 @@ public actor MessageStore {
     }
 
     // MARK: Removing
+
+    /// From now on the chat shows nothing up to `seq`, even if an answer already on its way still
+    /// brings it. The rows stay until `clear`: if the server refuses, `setFloor(nil)` shows them again.
+    public func setFloor(_ seq: Int?, of conversationId: String) {
+        floors[conversationId] = seq
+    }
+
+    public func floor(of conversationId: String) -> Int {
+        floors[conversationId] ?? -1
+    }
 
     public func remove(ids: [String]) {
         guard !ids.isEmpty else { return }
@@ -149,6 +170,7 @@ public actor MessageStore {
     }
 
     public func removeAll() {
+        floors = [:]
         run("delete from messages")
         run("delete from notes")
         sqlite3_exec(db, "vacuum", nil, nil, nil)
