@@ -93,7 +93,8 @@ export async function verifyApple(token: unknown, bundleId: string, rawNonce: st
   const point = 'oauth.apple'
   const claims = await verify(token, APPLE_KEYS, fetcher, point)
   if (claims.iss !== APPLE_ISSUER || !audiences(claims).includes(bundleId)) throw new HttpError(401, REJECTED, { point, code: 'wrong_audience' })
-  if (rawNonce !== null && claims.nonce !== (await sha256Hex(rawNonce))) throw new HttpError(401, REJECTED, { point, code: 'wrong_nonce' })
+  // A token made for a nonce is no good without it: leaving it out must not skip the check.
+  if ((rawNonce !== null || claims.nonce !== undefined) && claims.nonce !== (await sha256Hex(rawNonce ?? ''))) throw new HttpError(401, REJECTED, { point, code: 'wrong_nonce' })
   return { provider: 'apple', subject: claims.sub!, email: verifiedEmail(claims) }
 }
 

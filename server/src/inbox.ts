@@ -46,6 +46,7 @@ export type InboxState = {
   storage: {
     get<T>(key: string): Promise<T | undefined>
     put<T>(key: string, value: T): Promise<void>
+    deleteAll(): Promise<void>
   }
 }
 
@@ -76,6 +77,7 @@ export class Inbox {
     if (pathname === '/connect') return this.connect(request)
     if (pathname === '/notify' && request.method === 'POST') return this.notify(request)
     if (pathname === '/watch' && request.method === 'POST') return this.watch(request)
+    if (pathname === '/forget' && request.method === 'POST') return this.forget()
     if (pathname === '/presence') return Response.json(await this.presence())
     return new Response('Not found', { status: 404 })
   }
@@ -220,6 +222,19 @@ export class Inbox {
     await this.gone(socket)
   }
 
+  /** The account was deleted: nothing of it stays here, nor any phone still listening. */
+  private async forget(): Promise<Response> {
+    await this.state.storage.deleteAll()
+    for (const socket of this.state.getWebSockets()) {
+      try {
+        socket.close(1000, 'account deleted')
+      } catch {
+        // already closed
+      }
+    }
+    return Response.json({ ok: true })
+  }
+
   private async gone(socket: InboxSocket): Promise<void> {
     try {
       socket.close(1000, 'bye')
@@ -228,6 +243,8 @@ export class Inbox {
     }
     const others = this.liveSockets().filter((other) => other !== socket)
     if (others.length > 0) return
+    // Without an owner the account was deleted while this socket was open: nothing to note.
+    if (!(await this.state.storage.get<string>(OWNER_KEY))) return
     await this.state.storage.put(LAST_SEEN_KEY, Date.now())
     await Promise.allSettled([this.announce(false), this.recordSeen()])
   }

@@ -176,9 +176,22 @@ final class AppSession {
     /// Starts over with a new key. What was sent to the old one stays unreadable on this phone.
     func replaceKey() async throws {
         guard let account else { return }
+        let previous = identities.load(for: account.id)
         let identity = E2E.Identity()
         try identities.save(identity, for: account.id)
-        let fresh = try await api.setPublicKey(identity.publicKey)
+        let fresh: Account
+        do {
+            fresh = try await api.setPublicKey(identity.publicKey)
+        } catch {
+            // The answer may have been lost after the server took the key: then the new one is good.
+            if let now = try? await api.me(), now.user.publicKey == identity.publicKey {
+                fresh = now
+            } else {
+                // Not accepted: the key that was in the keychain goes back, it may still be of use.
+                if let previous { try? identities.save(previous, for: account.id) } else { identities.remove(for: account.id) }
+                throw error
+            }
+        }
         messenger = nil
         await disk.remove("keys.json")
         await accept(fresh)
@@ -282,7 +295,9 @@ final class AppSession {
         guard phase == .ready else { return }
         if let answer = chats {
             // The answer may be from before a chat was emptied: that does not come back.
-            let chats = answer.map(settled).filter { clearedUpTo[$0.id] == nil || $0.isGroup || $0.lastMessage != nil }
+            var chats = answer.map(settled).filter { clearedUpTo[$0.id] == nil || $0.isGroup || $0.lastMessage != nil }
+            chats += await unwritten(besides: chats)
+            guard phase == .ready else { return }
             conversations = chats
             await messenger?.learn(chats)
             await openPreviews(for: chats)
@@ -297,6 +312,24 @@ final class AppSession {
         await saveKeys()
         updateBadge()
         bringHistory()
+    }
+
+    /// The server leaves out of its list a 1 to 1 chat nobody has written in. If it is on screen, or its
+    /// first message is on the way out, it stays: without it the screen closes and the message is lost.
+    private func unwritten(besides listed: [Conversation]) async -> [Conversation] {
+        let known = Set(listed.map(\.id))
+        var kept: [Conversation] = []
+        for chat in conversations where chat.kind == .direct && chat.lastMessage == nil && !known.contains(chat.id) {
+            guard chat.id == activeConversationId || pending.contains(where: { $0.conversationId == chat.id }) else { continue }
+            do {
+                kept.append(settled(try await api.conversation(chat.id)))
+            } catch let error as APIError where error.status == 404 {
+                continue
+            } catch {
+                kept.append(chat)
+            }
+        }
+        return kept
     }
 
     // MARK: The copy on this phone
@@ -415,7 +448,7 @@ final class AppSession {
                 previews[chat.id] = nil
                 continue
             }
-            if previews[chat.id]?.id == last.id, last.reactions.isEmpty, last.unsentAt == nil, last.expiredAt == nil { continue }
+            if let shown = previews[chat.id], shown.id == last.id, shown.body != .locked, last.reactions.isEmpty, last.unsentAt == nil, last.expiredAt == nil { continue }
             previews[chat.id] = await messenger.open(last, in: chat)
         }
     }
@@ -945,10 +978,22 @@ final class AppSession {
             extra.end()
         }
         while let next = pending.first(where: { $0.error == nil }) {
-            guard let chat = conversation(next.conversationId) else {
-                discard(next.clientId)
-                continue
+            var known = conversation(next.conversationId)
+            if known == nil {
+                // Not in the list does not mean it is gone: only the server can say that.
+                do {
+                    let fetched = try await api.conversation(next.conversationId)
+                    await adopt(fetched)
+                    known = fetched
+                } catch let error as APIError where error.status == 404 {
+                    discard(next.clientId)
+                    continue
+                } catch {
+                    flushLater()
+                    break
+                }
             }
+            guard let chat = known else { break }
             do {
                 var item = next
                 var uploaded: [Payload.Media] = []
