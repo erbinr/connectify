@@ -1,0 +1,1026 @@
+import ConnectifyCore
+import Foundation
+import Observation
+import UIKit
+import UserNotifications
+
+/// The messages of one chat, as far as they have been loaded. Oldest first.
+struct ChatThread {
+    var messages: [ChatMessage] = []
+    var hasMore = true
+    var loaded = false
+    var loadingOlder = false
+}
+
+/// Everything the screens show, and every action they can take. One per app.
+@MainActor
+@Observable
+final class AppSession {
+    enum Phase: Equatable {
+        case loading
+        case signedOut
+        /// Signed in, but still without username, birth date and key.
+        case onboarding
+        /// The account exists but its private key is not on this phone.
+        case keyMissing
+        case ready
+    }
+
+    private(set) var phase: Phase = .loading
+    private(set) var account: Account?
+    private(set) var config: ServerConfig?
+    var contacts = Contacts()
+    var conversations: [Conversation] = []
+    /// The last message of each chat, already open, for the list.
+    var previews: [String: ChatMessage] = [:]
+    var threads: [String: ChatThread] = [:]
+    var pending: [PendingMessage] = []
+    /// chat id → who is typing → until when
+    var typing: [String: [String: Date]] = [:]
+    var presence: [String: Presence] = [:]
+    /// Contacts whose key changed, with the moment this phone noticed.
+    var keyChanges: [String: Date] = [:]
+    private(set) var connected = false
+    /// A short notice over whatever is on screen.
+    var notice: String?
+    /// The chat on screen, so that what arrives there counts as read.
+    var activeConversationId: String?
+    /// A chat to open as soon as the list is on screen (from a notification).
+    var conversationToOpen: String?
+
+    let api: APIClient
+    let disk: SealedDisk
+    let media: SealedDisk
+    private let identities: IdentityStore
+    private(set) var messenger: Messenger?
+    private var socket: LiveSocket?
+    private var socketTask: Task<Void, Never>?
+    private var flushing = false
+    private var lastTypingSent: [String: Date] = [:]
+    private var pushToken: String?
+
+    init() {
+        let local = KeychainStore(service: AppConfig.keychainService)
+        // The private key travels with iCloud Keychain, so a new iPhone can still read old chats.
+        let synced = KeychainStore(service: AppConfig.keychainService, synced: true)
+        api = APIClient(baseURL: AppConfig.apiBase, sessions: SessionStore(secrets: local))
+        identities = IdentityStore(secrets: synced)
+        let key = SealedDisk.key(in: local)
+        let files = FileManager.default
+        let support = (files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? files.temporaryDirectory).appendingPathComponent("Connectify", isDirectory: true)
+        let caches = (files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory).appendingPathComponent("ConnectifyMedia", isDirectory: true)
+        disk = SealedDisk(directory: support, key: key)
+        media = SealedDisk(directory: caches, key: key)
+        api.whenSignedOut { [weak self] in
+            Task { @MainActor in self?.sessionEnded() }
+        }
+    }
+
+    var me: String { account?.id ?? "" }
+
+    // MARK: Starting and signing in
+
+    func start() async {
+        guard phase == .loading else { return }
+        Task { config = try? await api.config() }
+        guard api.isSignedIn else {
+            phase = .signedOut
+            return
+        }
+        if let saved = await disk.load(Account.self, from: "account.json") {
+            account = saved
+            await route()
+        }
+        do {
+            let fresh = try await api.me()
+            await accept(fresh)
+            if phase == .loading || phase == .onboarding || phase == .keyMissing { await route() }
+        } catch let error as APIError where error.isUnauthorized {
+            sessionEnded()
+        } catch {
+            // No connection: carry on with what was saved, if anything.
+            if account == nil { phase = .signedOut }
+        }
+    }
+
+    func signedIn(_ result: APIClient.SignIn) async {
+        await accept(result.user)
+        await route()
+    }
+
+    private func accept(_ fresh: Account) async {
+        account = fresh
+        await disk.save(fresh, as: "account.json")
+        await messenger?.update(account: fresh)
+    }
+
+    /// Decides which screen comes next from what the account has and what this phone holds.
+    private func route() async {
+        guard let account else {
+            phase = .signedOut
+            return
+        }
+        guard account.onboarded else {
+            phase = .onboarding
+            return
+        }
+        guard let identity = identities.load(for: account.id), identity.publicKey == account.user.publicKey else {
+            phase = .keyMissing
+            return
+        }
+        if messenger == nil {
+            let memory = await disk.load(Messenger.Memory.self, from: "keys.json") ?? Messenger.Memory()
+            messenger = Messenger(api: api, account: account, identity: identity, memory: memory)
+        }
+        if phase != .ready {
+            phase = .ready
+            await enter()
+        }
+    }
+
+    /// The key is made on the phone and saved before the server hears of it, so it cannot be lost on the way.
+    func finishOnboarding(username: String, birthDate: Date, displayName: String) async throws {
+        guard let account else { return }
+        let identity = identities.load(for: account.id) ?? E2E.Identity()
+        try identities.save(identity, for: account.id)
+        let fresh = try await api.onboard(username: username, birthDate: Rules.dayString(birthDate), displayName: displayName, publicKey: identity.publicKey)
+        await accept(fresh)
+        await route()
+    }
+
+    /// Looks again: iCloud Keychain can take a moment to bring the key to a new phone.
+    func retryKey() async {
+        await route()
+    }
+
+    /// Starts over with a new key. What was sent to the old one stays unreadable on this phone.
+    func replaceKey() async throws {
+        guard let account else { return }
+        let identity = E2E.Identity()
+        try identities.save(identity, for: account.id)
+        let fresh = try await api.setPublicKey(identity.publicKey)
+        messenger = nil
+        await disk.remove("keys.json")
+        await accept(fresh)
+        await route()
+    }
+
+    func signOut() async {
+        if let pushToken { try? await api.unregisterPush(token: pushToken) }
+        await api.signOut()
+        await wipe()
+    }
+
+    func deleteAccount() async throws {
+        let id = me
+        try await api.deleteAccount()
+        identities.remove(for: id)
+        await wipe()
+    }
+
+    private func sessionEnded() {
+        guard phase != .signedOut else { return }
+        Task { await wipe() }
+    }
+
+    /// Leaves nothing of the account on this phone except its private key, which the person may need again.
+    private func wipe() async {
+        socketTask?.cancel()
+        await socket?.stop()
+        socket = nil
+        messenger = nil
+        account = nil
+        contacts = Contacts()
+        conversations = []
+        previews = [:]
+        threads = [:]
+        pending = []
+        typing = [:]
+        presence = [:]
+        keyChanges = [:]
+        connected = false
+        activeConversationId = nil
+        await disk.removeAll()
+        await media.removeAll()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        try? await UNUserNotificationCenter.current().setBadgeCount(0)
+        phase = .signedOut
+    }
+
+    // MARK: Loading
+
+    private func enter() async {
+        if let saved = await disk.load([Conversation].self, from: "chats.json") {
+            conversations = saved
+            await openPreviews(for: saved)
+        }
+        if let saved = await disk.load(Contacts.self, from: "contacts.json") { contacts = saved }
+        pending = await disk.load([PendingMessage].self, from: "outbox.json") ?? []
+        startSocket()
+        await refresh()
+        await Push.shared.enable(for: self)
+        await flush()
+    }
+
+    /// Loads contacts and chats again. Safe to call at any time.
+    func refresh() async {
+        guard phase == .ready else { return }
+        async let freshContacts = try? api.contacts()
+        async let freshChats = try? api.conversations()
+        let (people, chats) = await (freshContacts, freshChats)
+        if let people {
+            contacts = people
+            await messenger?.learn(people.friends.map(\.user))
+            await disk.save(people, as: "contacts.json")
+        }
+        if let chats {
+            conversations = chats
+            await messenger?.learn(chats)
+            await openPreviews(for: chats)
+            await disk.save(chats, as: "chats.json")
+            // "It reached my phone", for the second tick on the other side.
+            for chat in chats where chat.unread > 0 && chat.id != activeConversationId {
+                Task { try? await api.mark(chat.id, read: false) }
+            }
+        }
+        await noteKeyChanges()
+        await saveKeys()
+        updateBadge()
+    }
+
+    func refreshAccount() async {
+        if let fresh = try? await api.me() { await accept(fresh) }
+    }
+
+    private func openPreviews(for chats: [Conversation]) async {
+        guard let messenger else { return }
+        for chat in chats {
+            guard let last = chat.lastMessage else {
+                previews[chat.id] = nil
+                continue
+            }
+            if previews[chat.id]?.id == last.id, last.reactions.isEmpty, last.unsentAt == nil, last.expiredAt == nil { continue }
+            previews[chat.id] = await messenger.open(last, in: chat)
+        }
+    }
+
+    private func noteKeyChanges() async {
+        guard let changed = await messenger?.takeKeyChanges() else { return }
+        for id in changed where id != me { keyChanges[id] = Date() }
+    }
+
+    private func saveKeys() async {
+        if let memory = await messenger?.snapshot() { await disk.save(memory, as: "keys.json") }
+    }
+
+    private func saveChats() {
+        let snapshot = conversations
+        Task { await disk.save(snapshot, as: "chats.json") }
+    }
+
+    private func updateBadge() {
+        let count = conversations.filter { !$0.isMuted() && !$0.archived }.reduce(0) { $0 + $1.unread } + contacts.incoming.count
+        Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
+    }
+
+    // MARK: Looking things up
+
+    func conversation(_ id: String) -> Conversation? {
+        conversations.first { $0.id == id }
+    }
+
+    func friend(_ id: String) -> Friend? {
+        contacts.friends.first { $0.id == id }
+    }
+
+    /// The freshest copy of a person this phone has.
+    func user(_ id: String) -> User? {
+        if id == me { return account?.user }
+        if let friend = friend(id) { return friend.user }
+        for chat in conversations {
+            if let member = chat.member(id) { return member.user }
+        }
+        return nil
+    }
+
+    var visibleConversations: [Conversation] {
+        conversations.filter { !$0.archived }.sorted { $0.sortDate > $1.sortDate }
+    }
+
+    var archivedConversations: [Conversation] {
+        conversations.filter(\.archived).sorted { $0.sortDate > $1.sortDate }
+    }
+
+    var unreadTotal: Int {
+        conversations.filter { !$0.archived }.reduce(0) { $0 + ($1.unread > 0 ? 1 : 0) }
+    }
+
+    func isOnline(_ userId: String) -> Bool {
+        presence[userId]?.online ?? false
+    }
+
+    func typists(in conversationId: String, now: Date = Date()) -> [String] {
+        (typing[conversationId] ?? [:]).filter { $0.value > now && $0.key != me }.map(\.key)
+    }
+
+    /// What the chat shows: what the server has, then what is still on its way out.
+    func messages(in conversationId: String) -> [ChatMessage] {
+        let sent = threads[conversationId]?.messages ?? []
+        let known = Set(sent.map(\.clientId))
+        let waiting = pending.filter { $0.conversationId == conversationId && !known.contains($0.clientId) }.map { $0.message(senderId: me) }
+        return sent + waiting
+    }
+
+    func show(_ error: Error) {
+        if error is CancellationError { return }
+        notice = (error as? APIError)?.message ?? "Algo ha fallado."
+    }
+
+    /// Runs an action and shows its error, if any. Answers whether it worked.
+    @discardableResult
+    func attempt(_ action: () async throws -> Void) async -> Bool {
+        do {
+            try await action()
+            return true
+        } catch {
+            show(error)
+            return false
+        }
+    }
+
+    // MARK: Chats
+
+    private func upsert(_ chat: Conversation) {
+        if let index = conversations.firstIndex(where: { $0.id == chat.id }) {
+            conversations[index] = chat
+        } else {
+            conversations.append(chat)
+        }
+        saveChats()
+        updateBadge()
+    }
+
+    private func adopt(_ chat: Conversation) async {
+        upsert(chat)
+        await messenger?.learn(chat.members.map(\.user))
+        await openPreviews(for: [chat])
+        await noteKeyChanges()
+    }
+
+    func openDirect(with userId: String) async throws -> Conversation {
+        if let existing = conversations.first(where: { $0.kind == .direct && $0.member(userId) != nil }) { return existing }
+        let chat = try await api.openDirect(with: userId)
+        await adopt(chat)
+        return chat
+    }
+
+    func loadThread(_ conversationId: String) async {
+        guard let messenger, let chat = conversation(conversationId) else { return }
+        if threads[conversationId] == nil {
+            var thread = ChatThread()
+            if let saved = await disk.load([SealedMessage].self, from: "thread.\(conversationId).json") {
+                thread.messages = await messenger.open(saved, in: chat).reversed()
+            }
+            threads[conversationId] = thread
+        }
+        guard let page = try? await api.messages(in: conversationId) else { return }
+        let opened = await messenger.open(page.messages, in: conversation(conversationId) ?? chat)
+        var thread = threads[conversationId] ?? ChatThread()
+        thread.messages = merge(thread.messages, with: opened)
+        thread.hasMore = page.more
+        thread.loaded = true
+        threads[conversationId] = thread
+        await disk.save(page.messages, as: "thread.\(conversationId).json")
+        await saveKeys()
+    }
+
+    func loadOlder(_ conversationId: String) async {
+        guard let messenger, let chat = conversation(conversationId), var thread = threads[conversationId],
+              thread.loaded, thread.hasMore, !thread.loadingOlder, let oldest = thread.messages.first else { return }
+        threads[conversationId]?.loadingOlder = true
+        defer { threads[conversationId]?.loadingOlder = false }
+        guard let page = try? await api.messages(in: conversationId, before: oldest.seq) else { return }
+        let opened = await messenger.open(page.messages, in: chat)
+        thread = threads[conversationId] ?? thread
+        thread.messages = merge(thread.messages, with: opened)
+        thread.hasMore = page.more
+        threads[conversationId] = thread
+    }
+
+    /// One list, oldest first, with the newer copy of each message winning.
+    private func merge(_ current: [ChatMessage], with incoming: [ChatMessage]) -> [ChatMessage] {
+        var byId: [String: ChatMessage] = [:]
+        for message in current { byId[message.id] = message }
+        for message in incoming { byId[message.id] = message }
+        return byId.values.sorted { $0.seq < $1.seq }
+    }
+
+    func markRead(_ conversationId: String) {
+        guard let index = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
+        guard conversations[index].unread > 0 || previews[conversationId].map({ $0.senderId != me }) == true else { return }
+        conversations[index].unread = 0
+        updateBadge()
+        Task { try? await api.mark(conversationId, read: true) }
+        UNUserNotificationCenter.current().getDeliveredNotifications { notices in
+            let mine = notices.filter { $0.request.content.threadIdentifier == conversationId }.map(\.request.identifier)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: mine)
+        }
+    }
+
+    // Every action below shows its result at once and lets the server catch up. If the server
+    // says no, the screen goes back to what it was and a notice says why.
+
+    /// Changes one chat on screen now. Answers the chat as it was, to put back if the server refuses.
+    private func change(_ conversationId: String, _ edit: (inout Conversation) -> Void) -> Conversation? {
+        guard let index = conversations.firstIndex(where: { $0.id == conversationId }) else { return nil }
+        let before = conversations[index]
+        edit(&conversations[index])
+        updateBadge()
+        return before
+    }
+
+    func setMute(_ conversationId: String, _ mute: APIClient.Mute) async {
+        let before = change(conversationId) { chat in
+            switch mute {
+            case .off: chat.mutedUntil = nil
+            case .until(let date): chat.mutedUntil = date
+            case .forever: chat.mutedUntil = .distantFuture
+            }
+        }
+        do {
+            upsert(try await api.mute(conversationId, mute))
+        } catch {
+            if let before { upsert(before) }
+            show(error)
+        }
+    }
+
+    func setArchived(_ conversationId: String, _ archived: Bool) async {
+        let before = change(conversationId) { $0.archived = archived }
+        do {
+            upsert(try await api.archive(conversationId, archived))
+        } catch {
+            if let before { upsert(before) }
+            show(error)
+        }
+    }
+
+    /// Empties the chat on this account only. The other side keeps its copy.
+    func clearChat(_ conversationId: String) async {
+        guard let before = conversation(conversationId) else { return }
+        let thread = threads[conversationId]
+        let preview = previews[conversationId]
+        threads[conversationId] = ChatThread(messages: [], hasMore: false, loaded: true)
+        previews[conversationId] = nil
+        pending.removeAll { $0.conversationId == conversationId }
+        if before.isGroup {
+            _ = change(conversationId) {
+                $0.unread = 0
+                $0.lastMessage = nil
+            }
+        } else {
+            conversations.removeAll { $0.id == conversationId }
+        }
+        do {
+            let chat = try await api.clear(conversationId)
+            await disk.remove("thread.\(conversationId).json")
+            if chat.isGroup { upsert(chat) }
+            saveChats()
+            savePending()
+        } catch {
+            threads[conversationId] = thread
+            previews[conversationId] = preview
+            upsert(before)
+            show(error)
+        }
+    }
+
+    func noteTyping(in conversationId: String) {
+        let now = Date()
+        if let last = lastTypingSent[conversationId], now.timeIntervalSince(last) < 3 { return }
+        lastTypingSent[conversationId] = now
+        Task { await api.typing(in: conversationId) }
+    }
+
+    func watchPresence(in conversationId: String) async {
+        guard let chat = conversation(conversationId), let peer = chat.peer(of: me) else { return }
+        if let fresh = try? await api.presence(in: conversationId) { presence[peer.id] = fresh }
+    }
+
+    // MARK: Groups
+
+    func createGroup(title: String, emoji: String?, members: [User]) async throws -> Conversation {
+        guard let messenger else { throw APIError.signedOut }
+        let chat = try await messenger.createGroup(title: title, avatarEmoji: emoji, members: members)
+        await adopt(chat)
+        await saveKeys()
+        return chat
+    }
+
+    func renameGroup(_ id: String, title: String, emoji: String?) async throws {
+        await adopt(try await api.updateGroup(id, title: title, avatarEmoji: emoji))
+    }
+
+    func addMembers(_ users: [User], to id: String) async throws {
+        guard let messenger, let chat = conversation(id) else { return }
+        await adopt(try await messenger.addMembers(users, to: chat))
+        await saveKeys()
+    }
+
+    func removeMember(_ userId: String, from id: String) async throws {
+        guard let messenger, let chat = conversation(id) else { return }
+        try await messenger.removeMember(userId, from: chat)
+        await adopt(try await api.conversation(id))
+        await saveKeys()
+    }
+
+    func leaveGroup(_ id: String) async throws {
+        guard let messenger, let chat = conversation(id) else { return }
+        try await messenger.leave(chat)
+        forget(conversationId: id)
+    }
+
+    private func forget(conversationId: String) {
+        conversations.removeAll { $0.id == conversationId }
+        threads[conversationId] = nil
+        previews[conversationId] = nil
+        pending.removeAll { $0.conversationId == conversationId }
+        saveChats()
+        savePending()
+        Task {
+            await disk.remove("thread.\(conversationId).json")
+            await messenger?.forget(conversationId: conversationId)
+        }
+    }
+
+    // MARK: Contacts
+
+    func refreshContacts() async {
+        guard let people = try? await api.contacts() else { return }
+        contacts = people
+        await messenger?.learn(people.friends.map(\.user))
+        await disk.save(people, as: "contacts.json")
+        updateBadge()
+    }
+
+    /// By username or by PIN. Answers what happened, to tell the person.
+    func addContact(username: String? = nil, pin: String? = nil) async throws -> APIClient.RequestResult {
+        let result: APIClient.RequestResult
+        if let pin { result = try await api.requestFriend(pin: pin) } else { result = try await api.requestFriend(username: username ?? "") }
+        await refreshContacts()
+        return result
+    }
+
+    func respond(to userId: String, accept: Bool) async {
+        let before = contacts
+        if let request = contacts.incoming.first(where: { $0.id == userId }) {
+            contacts.incoming.removeAll { $0.id == userId }
+            if accept {
+                contacts.friends.append(Friend(user: request.user, since: Date()))
+                contacts.friends.sort { $0.user.name.localizedCaseInsensitiveCompare($1.user.name) == .orderedAscending }
+            }
+            updateBadge()
+        }
+        do {
+            _ = try await api.respond(to: userId, accept: accept)
+            await refresh()
+        } catch {
+            contacts = before
+            updateBadge()
+            show(error)
+        }
+    }
+
+    func cancelRequest(to userId: String) async {
+        let before = contacts
+        contacts.outgoing.removeAll { $0.id == userId }
+        do {
+            try await api.removeFriend(userId)
+        } catch {
+            contacts = before
+            show(error)
+        }
+    }
+
+    /// Takes the person out of the lists now. Their 1 to 1 chat stays, but nobody can write in it.
+    private func dropLocally(_ userId: String) {
+        contacts.friends.removeAll { $0.id == userId }
+        contacts.incoming.removeAll { $0.id == userId }
+        contacts.outgoing.removeAll { $0.id == userId }
+        for index in conversations.indices where conversations[index].kind == .direct && conversations[index].member(userId) != nil {
+            conversations[index].canSend = false
+        }
+        updateBadge()
+    }
+
+    func removeContact(_ userId: String) async {
+        let (people, chats) = (contacts, conversations)
+        dropLocally(userId)
+        do {
+            try await api.removeFriend(userId)
+            await refresh()
+        } catch {
+            (contacts, conversations) = (people, chats)
+            show(error)
+        }
+    }
+
+    func setFavorite(_ userId: String, _ on: Bool) async {
+        guard let index = contacts.friends.firstIndex(where: { $0.id == userId }) else { return }
+        contacts.friends[index].favorite = on
+        do {
+            try await api.setFavorite(userId, on: on)
+        } catch {
+            if let again = contacts.friends.firstIndex(where: { $0.id == userId }) { contacts.friends[again].favorite = !on }
+            show(error)
+        }
+    }
+
+    @discardableResult
+    func block(_ userId: String) async -> Bool {
+        let (people, chats) = (contacts, conversations)
+        dropLocally(userId)
+        do {
+            try await api.block(userId)
+            Task { await refresh() }
+            return true
+        } catch {
+            (contacts, conversations) = (people, chats)
+            show(error)
+            return false
+        }
+    }
+
+    // MARK: Profile
+
+    func updateProfile(_ patch: APIClient.ProfilePatch) async throws {
+        let before = account
+        if var shown = account {
+            if let value = patch.username { shown.user.username = value }
+            if let value = patch.displayName { shown.user.displayName = value }
+            if let value = patch.bio { shown.user.bio = value }
+            if let value = patch.accentColor { shown.user.accentColor = value }
+            if let value = patch.showLastSeen { shown.showLastSeen = value }
+            account = shown
+        }
+        do {
+            await accept(try await api.updateProfile(patch))
+        } catch {
+            account = before
+            throw error
+        }
+    }
+
+    func setAvatar(_ jpeg: Data?) async throws {
+        if let jpeg {
+            await accept(try await api.setAvatar(jpeg: jpeg))
+        } else {
+            await accept(try await api.removeAvatar())
+        }
+    }
+
+    func regeneratePin() async throws {
+        await accept(try await api.regeneratePin())
+    }
+
+    // MARK: Sending
+
+    private func savePending() {
+        let snapshot = pending
+        Task { await disk.save(snapshot, as: "outbox.json") }
+    }
+
+    func send(text: String, replyTo: String? = nil, in conversationId: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        enqueue(PendingMessage(conversationId: conversationId, kind: .text, text: trimmed, replyTo: replyTo))
+    }
+
+    /// Photos already reduced and re-encoded, so they carry no camera metadata.
+    func send(photos: [PreparedPhoto], caption: String?, ephemeral: Bool, in conversationId: String) async {
+        var files: [PendingMessage.File] = []
+        for photo in photos {
+            let name = "out.\(UUID().uuidString.lowercased())"
+            await media.write(photo.jpeg, as: name)
+            files.append(.init(name: name, mime: "image/jpeg", width: photo.width, height: photo.height))
+        }
+        let text = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+        enqueue(PendingMessage(conversationId: conversationId, kind: .photo, text: text?.isEmpty == false ? text : nil, files: files, ephemeral: ephemeral))
+    }
+
+    func send(voice data: Data, durationMs: Int, waveform: [Int], in conversationId: String) async {
+        let name = "out.\(UUID().uuidString.lowercased())"
+        await media.write(data, as: name)
+        enqueue(PendingMessage(conversationId: conversationId, kind: .voice, files: [.init(name: name, mime: "audio/mp4", durationMs: durationMs, waveform: waveform)]))
+    }
+
+    private func enqueue(_ message: PendingMessage) {
+        pending.append(message)
+        savePending()
+        Task { await flush() }
+    }
+
+    func retry(_ clientId: String) {
+        guard let index = pending.firstIndex(where: { $0.clientId == clientId }) else { return }
+        pending[index].error = nil
+        savePending()
+        Task { await flush() }
+    }
+
+    func discard(_ clientId: String) {
+        guard let index = pending.firstIndex(where: { $0.clientId == clientId }) else { return }
+        let gone = pending.remove(at: index)
+        savePending()
+        Task { for file in gone.files { await media.remove(file.name) } }
+    }
+
+    /// Sends what is waiting, in order. One at a time, so that messages arrive as they were written.
+    func flush() async {
+        guard !flushing, let messenger else { return }
+        flushing = true
+        defer { flushing = false }
+        while let next = pending.first(where: { $0.error == nil }) {
+            guard let chat = conversation(next.conversationId) else {
+                discard(next.clientId)
+                continue
+            }
+            do {
+                var item = next
+                var uploaded: [Payload.Media] = []
+                for index in item.files.indices {
+                    if let ready = item.files[index].uploaded {
+                        uploaded.append(ready)
+                        continue
+                    }
+                    let file = item.files[index]
+                    guard let bytes = await media.read(file.name) else { throw APIError(status: 400, message: "El archivo ya no está en el teléfono.", code: "missing_file") }
+                    let done = try await messenger.upload(bytes, mime: file.mime, width: file.width, height: file.height, durationMs: file.durationMs, waveform: file.waveform)
+                    // The sender keeps the open copy under the real id: no need to download it back.
+                    await media.write(bytes, as: done.id)
+                    item.files[index].uploaded = done
+                    uploaded.append(done)
+                    if let at = pending.firstIndex(where: { $0.clientId == item.clientId }) { pending[at] = item }
+                    savePending()
+                }
+                let payload = Payload(kind: item.kind, text: item.text, replyTo: item.replyTo, media: uploaded.isEmpty ? nil : uploaded)
+                let sent = try await messenger.send(payload, to: chat, clientId: item.clientId, ephemeral: item.ephemeral)
+                if let changed = sent.conversation { upsert(changed) }
+                place(sent.message, sealed: sent.sealed)
+                pending.removeAll { $0.clientId == item.clientId }
+                savePending()
+                for file in item.files { await media.remove(file.name) }
+                await saveKeys()
+            } catch {
+                guard let index = pending.firstIndex(where: { $0.clientId == next.clientId }) else { continue }
+                let problem = error as? APIError
+                pending[index].error = problem?.message ?? "No se pudo enviar."
+                savePending()
+                // Without connection the rest would fail the same way: they wait for it to come back.
+                if problem?.status == 0, problem?.code != "no_key" { break }
+            }
+        }
+    }
+
+    /// When the connection is back, what failed for lack of it goes out by itself.
+    private func retryPending() {
+        var any = false
+        for index in pending.indices where pending[index].error != nil {
+            pending[index].error = nil
+            any = true
+        }
+        if any { savePending() }
+        Task { await flush() }
+    }
+
+    /// Puts a message that the server has in its chat and in the list of chats.
+    private func place(_ message: ChatMessage, sealed: SealedMessage) {
+        let id = message.conversationId
+        if var thread = threads[id] {
+            thread.messages = merge(thread.messages, with: [message])
+            threads[id] = thread
+        }
+        guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        let isLatest = (conversations[index].lastMessage?.seq ?? -1) <= sealed.seq
+        if isLatest {
+            conversations[index].lastMessage = sealed
+            conversations[index].lastMessageAt = max(conversations[index].lastMessageAt ?? .distantPast, sealed.createdAt)
+            previews[id] = message
+        }
+        saveChats()
+    }
+
+    // MARK: Acting on messages
+
+    /// Changes one message on screen now. Answers it as it was, to put back if the server refuses.
+    private func change(_ message: ChatMessage, _ edit: (inout ChatMessage) -> Void) -> ChatMessage {
+        var changed = message
+        edit(&changed)
+        show(changed)
+        return message
+    }
+
+    private func show(_ message: ChatMessage) {
+        let id = message.conversationId
+        if let index = threads[id]?.messages.firstIndex(where: { $0.id == message.id }) { threads[id]?.messages[index] = message }
+        if previews[id]?.id == message.id { previews[id] = message }
+    }
+
+    func react(_ emoji: String?, to message: ChatMessage) async {
+        guard let messenger, let chat = conversation(message.conversationId) else { return }
+        let before = change(message) { shown in
+            shown.reactions.removeAll { $0.userId == me }
+            if let emoji { shown.reactions.append(.init(userId: me, emoji: emoji)) }
+        }
+        do {
+            let sealed = try await messenger.react(emoji, to: message, in: chat)
+            place(await messenger.open(sealed, in: chat), sealed: sealed)
+        } catch {
+            show(before)
+            show(error)
+        }
+    }
+
+    /// Deletes a message of mine for everyone.
+    func unsend(_ message: ChatMessage) async {
+        guard let messenger, let chat = conversation(message.conversationId) else { return }
+        let before = change(message) { shown in
+            shown.body = .unsent
+            shown.reactions = []
+        }
+        do {
+            let sealed = try await api.unsend(message.id)
+            place(await messenger.open(sealed, in: chat), sealed: sealed)
+        } catch {
+            show(before)
+            show(error)
+        }
+    }
+
+    /// Takes a message out of this account's view only.
+    func hide(_ message: ChatMessage) async {
+        let id = message.conversationId
+        let thread = threads[id]
+        let preview = previews[id]
+        threads[id]?.messages.removeAll { $0.id == message.id }
+        if preview?.id == message.id { previews[id] = threads[id]?.messages.last }
+        do {
+            try await api.hide(messageIds: [message.id])
+            if preview?.id == message.id, let fresh = try? await api.conversation(id) { await adopt(fresh) }
+        } catch {
+            threads[id] = thread
+            previews[id] = preview
+            show(error)
+        }
+    }
+
+    /// A disappearing message was seen: it goes away for everyone.
+    func expire(_ message: ChatMessage) async {
+        guard let messenger, let chat = conversation(message.conversationId), message.ephemeral, message.senderId != me else { return }
+        if let sealed = try? await api.expire(message.id) {
+            place(await messenger.open(sealed, in: chat), sealed: sealed)
+        }
+    }
+
+    func report(_ target: ReportTarget, reason: ReportReason, details: String) async -> Bool {
+        await attempt { try await api.report(target, reason: reason, details: details.isEmpty ? nil : details) }
+    }
+
+    // MARK: Files
+
+    /// A photo or a voice note, open. From this phone's sealed cache when it has been seen before.
+    func file(_ item: Payload.Media) async -> Data? {
+        if let cached = await media.read(item.id) { return cached }
+        guard !item.key.isEmpty, let messenger, let bytes = try? await messenger.download(item) else { return nil }
+        await media.write(bytes, as: item.id)
+        return bytes
+    }
+
+    func avatar(_ id: String) async -> Data? {
+        let name = "avatar.\(id)"
+        if let cached = await media.read(name) { return cached }
+        guard let bytes = try? await api.download(mediaId: id) else { return nil }
+        await media.write(bytes, as: name)
+        return bytes
+    }
+
+    // MARK: Live
+
+    private func startSocket() {
+        guard socket == nil else { return }
+        let api = api
+        let socket = LiveSocket(request: { api.liveRequest() })
+        self.socket = socket
+        socketTask = Task { [weak self] in
+            let signals = await socket.signals()
+            await socket.start()
+            for await signal in signals {
+                await self?.handle(signal)
+            }
+        }
+    }
+
+    /// The app came back to the front or went away.
+    func setActive(_ active: Bool) async {
+        guard phase == .ready, let socket else { return }
+        if active {
+            await socket.start()
+            await refresh()
+            if let activeConversationId {
+                await loadThread(activeConversationId)
+                markRead(activeConversationId)
+            }
+        } else {
+            await socket.stop()
+        }
+    }
+
+    private func handle(_ signal: LiveSocket.Signal) async {
+        switch signal {
+        case .connected:
+            connected = true
+            retryPending()
+        case .disconnected:
+            connected = false
+        case .resync:
+            await refresh()
+            if let activeConversationId { await loadThread(activeConversationId) }
+        case .event(let event):
+            await handle(event)
+        }
+    }
+
+    private func handle(_ event: LiveEvent) async {
+        switch event {
+        case .message(let sealed):
+            await receive(sealed)
+        case .conversation(let chat):
+            await adopt(chat)
+            await saveKeys()
+        case .conversationGone(let id):
+            forget(conversationId: id)
+        case .receipt(let conversationId, let userId, let delivered, let read):
+            guard let index = conversations.firstIndex(where: { $0.id == conversationId }),
+                  let member = conversations[index].members.firstIndex(where: { $0.id == userId }) else { return }
+            conversations[index].members[member].lastDeliveredAt = delivered
+            conversations[index].members[member].lastReadAt = read
+            if userId == me, read != nil, conversationId != activeConversationId {
+                // Read on another device of mine.
+                conversations[index].unread = 0
+                updateBadge()
+            }
+        case .typing(let conversationId, let userId):
+            typing[conversationId, default: [:]][userId] = Date().addingTimeInterval(5)
+        case .presence(let userId, let online, let lastSeenAt):
+            presence[userId] = Presence(online: online, lastSeenAt: lastSeenAt)
+        case .user(let user):
+            await messenger?.learn([user])
+            if let index = contacts.friends.firstIndex(where: { $0.id == user.id }) { contacts.friends[index].user = user }
+            for chat in conversations.indices {
+                if let member = conversations[chat].members.firstIndex(where: { $0.id == user.id }) { conversations[chat].members[member].user = user }
+            }
+            await noteKeyChanges()
+            await saveKeys()
+        case .friendRequest, .friendAccepted, .friendRemoved, .userGone:
+            await refresh()
+        case .unknown:
+            break
+        }
+    }
+
+    private func receive(_ sealed: SealedMessage) async {
+        guard let messenger else { return }
+        var chat = conversation(sealed.conversationId)
+        if chat == nil, let fetched = try? await api.conversation(sealed.conversationId) {
+            await adopt(fetched)
+            chat = fetched
+        }
+        guard let chat else { return }
+        let known = threads[chat.id]?.messages.contains { $0.id == sealed.id } ?? false
+        let isNew = !known && (chat.lastMessage?.seq ?? -1) < sealed.seq
+        let message = await messenger.open(sealed, in: chat)
+        place(message, sealed: sealed)
+        pending.removeAll { $0.clientId == message.clientId }
+        typing[chat.id]?[message.senderId] = nil
+        guard isNew, message.senderId != me else { return }
+        if activeConversationId == chat.id, UIApplication.shared.applicationState == .active {
+            Task { try? await api.mark(chat.id, read: true) }
+        } else {
+            if let index = conversations.firstIndex(where: { $0.id == chat.id }) { conversations[index].unread += 1 }
+            updateBadge()
+            Task { try? await api.mark(chat.id, read: false) }
+        }
+        await saveKeys()
+    }
+
+    // MARK: Notices from Apple
+
+    func registerPush(token: String) async {
+        pushToken = token
+        #if DEBUG
+        let sandbox = true
+        #else
+        let sandbox = false
+        #endif
+        try? await api.registerPush(token: token, sandbox: sandbox)
+    }
+}
