@@ -260,6 +260,9 @@ struct MessageRow: View, Equatable {
                 Button { UIPasteboard.general.string = text } label: { Label("Copiar", systemImage: "doc.on.doc") }
             }
         }
+        if message.delivery == .sending {
+            Button(role: .destructive) { withAnimation(.snappy(duration: 0.22)) { session.discard(message.clientId) } } label: { Label("No enviar", systemImage: "xmark.circle") }
+        }
         if sent {
             if row.mine, !message.isGone {
                 Button(role: .destructive) { Task { await session.unsend(message) } } label: { Label("Eliminar para todos", systemImage: "trash") }

@@ -35,6 +35,7 @@ final class AppSession {
     /// The last message of each chat, already open, for the list.
     var previews: [String: ChatMessage] = [:]
     var threads: [String: ChatThread] = [:]
+    @ObservationIgnored private var laterFlush: Task<Void, Never>?
     var pending: [PendingMessage] = []
     /// chat id → who is typing → until when
     var typing: [String: [String: Date]] = [:]
@@ -979,11 +980,23 @@ final class AppSession {
             } catch {
                 guard let index = pending.firstIndex(where: { $0.clientId == next.clientId }) else { continue }
                 let problem = error as? APIError
+                // Without connection it is not a failure: it keeps its clock and goes out by itself,
+                // like the ones behind it, when the connection is back or a little later.
+                if problem?.status == 0, problem?.code != "no_key" {
+                    flushLater()
+                    break
+                }
                 pending[index].error = problem?.message ?? "No se pudo enviar."
                 savePending()
-                // Without connection the rest would fail the same way: they wait for it to come back.
-                if problem?.status == 0, problem?.code != "no_key" { break }
             }
+        }
+    }
+
+    private func flushLater() {
+        laterFlush?.cancel()
+        laterFlush = Task {
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled, UIApplication.shared.applicationState == .active { await flush() }
         }
     }
 
