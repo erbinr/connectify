@@ -20,8 +20,21 @@ struct ContactsView: View {
             List {
                 if search.isEmpty {
                     Section {
+                        Button { showingMyPin = true } label: {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack {
+                                    Text("Tu PIN").font(.system(.headline, design: .rounded))
+                                    Spacer()
+                                    Text("Compartir").font(.subheadline).foregroundStyle(Color.accentColor)
+                                }
+                                PinTiles(pin: session.account?.pin ?? "", height: 50)
+                            }
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Abre tu PIN para compartirlo")
                         Button { adding = true } label: { Label("Añadir contacto", systemImage: "person.badge.plus") }
-                        Button { showingMyPin = true } label: { Label("Mi PIN y mi usuario", systemImage: "qrcode") }
                     }
                     if !session.contacts.incoming.isEmpty {
                         Section("Quieren añadirte") {
@@ -31,12 +44,12 @@ struct ContactsView: View {
                                     Button { Task { await session.respond(to: request.id, accept: false) } } label: {
                                         Image(systemName: "xmark").frame(width: 30, height: 30)
                                     }
-                                    .buttonStyle(.bordered).buttonBorderShape(.circle).tint(.secondary)
+                                    .buttonStyle(.bordered).buttonBorderShape(.circle).tint(.secondary).fontWeight(.semibold)
                                     .accessibilityLabel("Rechazar a \(request.user.name)")
                                     Button { Task { await session.respond(to: request.id, accept: true) } } label: {
                                         Image(systemName: "checkmark").frame(width: 30, height: 30)
                                     }
-                                    .buttonStyle(.borderedProminent).buttonBorderShape(.circle)
+                                    .buttonStyle(.borderedProminent).buttonBorderShape(.circle).fontWeight(.bold)
                                     .accessibilityLabel("Aceptar a \(request.user.name)")
                                 }
                             }
@@ -70,7 +83,6 @@ struct ContactsView: View {
             .searchable(text: $search, prompt: "Buscar contactos")
             .refreshable { await session.refreshContacts() }
             .navigationTitle("Contactos")
-            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { adding = true } label: { Image(systemName: "plus") }.accessibilityLabel("Añadir contacto")
@@ -122,16 +134,10 @@ struct AddContactView: View {
 
                 Section {
                     if mode == .pin {
-                        TextField("A1E2O3", text: $pin)
-                            .font(.system(size: 30, weight: .semibold, design: .monospaced))
-                            .multilineTextAlignment(.center)
-                            .textInputAutocapitalization(.characters)
-                            .autocorrectionDisabled()
-                            .focused($focused)
-                            .onChange(of: pin) { _, value in
-                                let clean = Rules.cleanPin(value)
-                                if clean != value { pin = clean }
-                            }
+                        PinField(pin: $pin, focused: $focused)
+                            .frame(maxWidth: .infinity)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
                     } else {
                         HStack(spacing: 2) {
                             Text("@").foregroundStyle(.secondary)
@@ -149,7 +155,7 @@ struct AddContactView: View {
                     if let problem {
                         Text(problem).foregroundStyle(.red)
                     } else {
-                        Text(mode == .pin ? "El PIN tiene 6 caracteres: números y vocales. Pídeselo a la otra persona; lo encuentra en su pestaña Contactos." : "Escribe su usuario exacto.")
+                        Text(mode == .pin ? "Seis caracteres: números y vocales, que salen en color. La otra persona lo ve en su pestaña Contactos." : "Escribe su usuario exacto.")
                     }
                 }
 
@@ -169,7 +175,12 @@ struct AddContactView: View {
                     } label: {
                         Text("Enviar solicitud").frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
                     .disabled(!ready)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
             }
             .navigationTitle("Añadir contacto")
@@ -195,14 +206,11 @@ struct MyPinView: View {
             VStack(spacing: 18) {
                 if let account = session.account {
                     Avatar(account.user, size: 84)
-                    Text(account.user.handle).font(.title3.weight(.semibold))
-                    Text(account.pin ?? "······")
-                        .font(.system(size: 44, weight: .bold, design: .monospaced))
-                        .kerning(6)
-                        .contentTransition(.numericText())
-                        .animation(.snappy, value: account.pin)
-                        .textSelection(.enabled)
-                        .accessibilityLabel("PIN \(account.pin.map { $0.map(String.init).joined(separator: " ") } ?? "")")
+                    Text(account.user.handle).font(.system(.title3, design: .rounded).weight(.semibold))
+                    PinTiles(pin: account.pin ?? "", height: 58)
+                        .contextMenu {
+                            Button { UIPasteboard.general.string = account.pin } label: { Label("Copiar PIN", systemImage: "doc.on.doc") }
+                        }
                     Text("Quien tenga tu PIN o tu usuario puede enviarte una solicitud. Tú decides si la aceptas.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     HStack(spacing: 12) {
@@ -214,6 +222,7 @@ struct MyPinView: View {
                             .buttonStyle(.bordered)
                     }
                     .controlSize(.large)
+                    .buttonBorderShape(.capsule)
                 }
                 Spacer()
             }

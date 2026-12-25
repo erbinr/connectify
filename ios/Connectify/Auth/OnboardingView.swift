@@ -23,6 +23,16 @@ struct OnboardingView: View {
         NavigationStack {
             Form {
                 Section {
+                    // The profile takes shape as it is written.
+                    ProfileHeader(
+                        color: Theme.color(seed: session.me),
+                        name: displayName.trimmingCharacters(in: .whitespaces).isEmpty ? (username.isEmpty ? "Tu nombre" : username) : displayName,
+                        detail: username.isEmpty ? "@usuario" : "@\(username)"
+                    ) {
+                        Avatar(User(id: session.me, username: username, displayName: displayName), size: 88)
+                    }
+                }
+                Section {
                     HStack(spacing: 2) {
                         Text("@").foregroundStyle(.secondary)
                         TextField("usuario", text: $username)
@@ -78,12 +88,20 @@ struct OnboardingView: View {
                     } label: {
                         Text("Crear mi perfil").frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
                     .disabled(!canFinish)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 } footer: {
                     Text("Tus mensajes se cifran de extremo a extremo. La clave se crea ahora y se guarda en el llavero de este iPhone.")
                 }
             }
             .navigationTitle("Crea tu perfil")
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+            .contentMargins(.top, 8, for: .scrollContent)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Salir") { Task { await session.signOut() } }

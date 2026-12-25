@@ -23,19 +23,31 @@ struct ContactProfileView: View {
         NavigationStack {
             List {
                 Section {
-                    VStack(spacing: 8) {
-                        Avatar(current, size: 104, online: session.isOnline(current.id))
-                        Text(current.name).font(.title2.weight(.bold))
-                        Text(current.handle).foregroundStyle(.secondary)
-                        if let seen = TimeText.lastSeen(online: session.isOnline(current.id), at: session.presence[current.id]?.lastSeenAt ?? current.lastSeenAt) {
-                            Text(seen).font(.footnote).foregroundStyle(session.isOnline(current.id) ? Color.accentColor : .secondary)
+                    ProfileHeader(
+                        color: Theme.color(for: current), name: current.name, detail: current.handle,
+                        status: TimeText.lastSeen(online: session.isOnline(current.id), at: session.presence[current.id]?.lastSeenAt ?? current.lastSeenAt),
+                        lively: session.isOnline(current.id)
+                    ) { Avatar(current, size: 104) }
+                }
+                if let friend {
+                    Section {
+                        HStack(spacing: 10) {
+                            QuickAction(title: "Mensaje", symbol: "bubble.left.fill", action: write)
+                            QuickAction(title: "Favorito", symbol: friend.favorite ? "star.fill" : "star", on: friend.favorite) {
+                                Task { await session.setFavorite(current.id, !friend.favorite) }
+                            }
+                            if let chat {
+                                QuickAction(title: chat.isMuted() ? "Silenciado" : "Silenciar", symbol: chat.isMuted() ? "bell.slash.fill" : "bell", on: chat.isMuted()) {
+                                    Task { await session.setMute(chat.id, chat.isMuted() ? .off : .forever) }
+                                }
+                            }
                         }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
                     }
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
                 }
                 if !current.bio.isEmpty {
-                    Section("Información") { Text(current.bio) }
+                    Section { Text(current.bio) }
                 }
                 if session.keyChanges[current.id] != nil {
                     Section {
@@ -52,31 +64,6 @@ struct ContactProfileView: View {
                         }
                     }
                 }
-                if let friend {
-                    Section {
-                        Button {
-                            if conversationId != nil {
-                                dismiss()
-                            } else {
-                                Task {
-                                    await session.attempt {
-                                        let opened = try await session.openDirect(with: current.id)
-                                        session.conversationToOpen = opened.id
-                                        dismiss()
-                                    }
-                                }
-                            }
-                        } label: { Label("Enviar mensaje", systemImage: "bubble.left") }
-                        Toggle(isOn: Binding(get: { friend.favorite }, set: { on in Task { await session.setFavorite(current.id, on) } })) {
-                            Label("Favorito", systemImage: "star")
-                        }
-                        if let chat {
-                            Toggle(isOn: Binding(get: { chat.isMuted() }, set: { on in Task { await session.setMute(chat.id, on ? .forever : .off) } })) {
-                                Label("Silenciar", systemImage: "bell.slash")
-                            }
-                        }
-                    }
-                }
                 Section {
                     if friend != nil {
                         Button(role: .destructive) { confirmingRemove = true } label: { Label("Eliminar contacto", systemImage: "person.badge.minus") }
@@ -87,6 +74,8 @@ struct ContactProfileView: View {
                     Text("Al bloquear, no podrá escribirte ni volver a enviarte solicitudes. No se le avisa.")
                 }
             }
+            .listSectionSpacing(16)
+            .contentMargins(.top, 8, for: .scrollContent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }
             .sheet(isPresented: $reporting) { ReportSheet(target: .user(id: current.id), blockUserId: current.id) }
@@ -112,6 +101,20 @@ struct ContactProfileView: View {
     }
 }
 
+extension ContactProfileView {
+    /// From its own chat there is nothing to open: the sheet just gets out of the way.
+    private func write() {
+        guard conversationId == nil else { return dismiss() }
+        Task {
+            await session.attempt {
+                let opened = try await session.openDirect(with: current.id)
+                session.conversationToOpen = opened.id
+                dismiss()
+            }
+        }
+    }
+}
+
 /// A group: its name, its members and what each one can do.
 struct GroupInfoView: View {
     let conversationId: String
@@ -132,13 +135,9 @@ struct GroupInfoView: View {
             List {
                 if let chat {
                     Section {
-                        VStack(spacing: 8) {
-                            Avatar(group: chat.title ?? "Grupo", emoji: chat.avatarEmoji, id: chat.id, size: 96)
-                            Text(chat.title ?? "Grupo").font(.title2.weight(.bold))
-                            Text("\(chat.members.count) miembros").foregroundStyle(.secondary)
+                        ProfileHeader(color: Theme.color(seed: chat.id), name: chat.title ?? "Grupo", detail: "\(chat.members.count) miembros") {
+                            Avatar(group: chat.title ?? "Grupo", emoji: chat.avatarEmoji, id: chat.id, size: 104)
                         }
-                        .frame(maxWidth: .infinity)
-                        .listRowBackground(Color.clear)
                     }
                     if iAmOwner {
                         Section("Nombre y emoji") {
@@ -184,6 +183,8 @@ struct GroupInfoView: View {
                     }
                 }
             }
+            .listSectionSpacing(16)
+            .contentMargins(.top, 8, for: .scrollContent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }
             .onAppear {

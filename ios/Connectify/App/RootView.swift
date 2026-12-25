@@ -10,7 +10,7 @@ struct RootView: View {
         ZStack {
             switch session.phase {
             case .loading:
-                ProgressView()
+                SlowProgress()
             case .signedOut:
                 SignInView()
             case .onboarding:
@@ -29,8 +29,20 @@ struct RootView: View {
                 }
             }
         }
-        .animation(.default, value: session.phase)
+        .animation(.snappy(duration: 0.3), value: session.phase)
         .notice($session.notice)
+    }
+}
+
+/// Most launches are over before anybody could read a spinner.
+private struct SlowProgress: View {
+    @State private var shown = false
+
+    var body: some View {
+        ProgressView().opacity(shown ? 1 : 0).task {
+            try? await Task.sleep(for: .milliseconds(600))
+            shown = true
+        }
     }
 }
 

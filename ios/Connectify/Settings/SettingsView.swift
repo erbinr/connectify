@@ -14,26 +14,20 @@ struct SettingsView: View {
             List {
                 if let account = session.account {
                     Section {
-                        NavigationLink { EditProfileView() } label: {
-                            HStack(spacing: 14) {
-                                Avatar(account.user, size: 64)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(account.user.name).font(.title3.weight(.semibold))
-                                    Text(account.user.handle).foregroundStyle(.secondary)
-                                    if !account.user.bio.isEmpty {
-                                        Text(account.user.bio).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 4)
+                        ProfileHeader(color: Theme.color(for: account.user), name: account.user.name, detail: account.user.handle, status: account.user.bio.isEmpty ? nil : account.user.bio) {
+                            Avatar(account.user, size: 104)
                         }
+                    }
+                    Section {
+                        NavigationLink { EditProfileView() } label: { Label("Editar perfil", systemImage: "pencil") }
+                        NavigationLink { AppearanceSettingsView() } label: { Label("Color de tu perfil", systemImage: "paintpalette") }
                     }
                     Section {
                         Button { showingPin = true } label: {
                             HStack {
                                 Label("Mi PIN", systemImage: "number")
                                 Spacer()
-                                Text(account.pin ?? "").font(.body.monospaced()).foregroundStyle(.secondary)
+                                PinTiles(pin: account.pin ?? "", height: 28).fixedSize()
                             }
                         }
                         .tint(.primary)
@@ -43,7 +37,6 @@ struct SettingsView: View {
                     Section {
                         NavigationLink { PrivacySettingsView() } label: { Label("Privacidad y seguridad", systemImage: "lock") }
                         NavigationLink { NotificationSettingsView() } label: { Label("Notificaciones", systemImage: "bell") }
-                        NavigationLink { AppearanceSettingsView() } label: { Label("Color de tu perfil", systemImage: "paintpalette") }
                     }
                     Section {
                         Link(destination: AppConfig.supportURL) { Label("Ayuda y contacto", systemImage: "questionmark.circle") }
@@ -60,6 +53,8 @@ struct SettingsView: View {
                     }
                 }
             }
+            .listSectionSpacing(18)
+            .contentMargins(.top, 8, for: .scrollContent)
             .navigationTitle("Ajustes")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await session.refreshAccount() }
@@ -313,6 +308,9 @@ struct AppearanceSettingsView: View {
 
     var body: some View {
         Form {
+            if let user = session.account?.user {
+                Section { ProfileHeader(color: Theme.color(for: user), name: user.name, detail: user.handle) { Avatar(user, size: 88) } }
+            }
             Section {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 16) {
                     ForEach(Theme.palette, id: \.self) { hex in
@@ -323,9 +321,10 @@ struct AppearanceSettingsView: View {
                             Circle()
                                 .fill(Theme.color(hex: hex) ?? .accentColor)
                                 .frame(width: 48, height: 48)
-                                .overlay { if selected { Image(systemName: "checkmark").font(.headline).foregroundStyle(.white) } }
+                                .overlay { if selected { Image(systemName: "checkmark").font(.headline).foregroundStyle(.white).transition(.scale.combined(with: .opacity)) } }
+                                .animation(.snappy(duration: 0.2), value: selected)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressStyle(scale: 0.85))
                         .accessibilityLabel("Color \(hex)")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }

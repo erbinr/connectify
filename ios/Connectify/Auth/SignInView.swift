@@ -4,7 +4,8 @@ import SwiftUI
 
 struct SignInView: View {
     @Environment(AppSession.self) private var session
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var apart: CGFloat = 1
     @State private var nonce = Nonce.make()
     @State private var google = GoogleSignIn()
     @State private var busy = false
@@ -15,22 +16,19 @@ struct SignInView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-            Image("Logo")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 96, height: 96)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        VStack(alignment: .leading, spacing: 0) {
+            BrandMark(apart: apart)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             Text("Connectify")
-                .font(.largeTitle.weight(.bold))
-                .padding(.top, 20)
-            Text("Chats y llamadas con tus contactos, cifrados de extremo a extremo.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding(.top, 8)
-                .padding(.horizontal, 12)
-            Spacer()
+                .font(.system(size: 46, weight: .heavy, design: .rounded))
+                .minimumScaleFactor(0.7)
+                .lineLimit(1)
+            Text("Mensajes, fotos y notas de voz con la gente que conoces. Solo los abren ustedes.")
+                .font(.title3)
+                .foregroundStyle(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
             VStack(spacing: 12) {
                 SignInWithAppleButton(.continue) { request in
                     request.requestedScopes = [.email]
@@ -38,9 +36,9 @@ struct SignInView: View {
                 } onCompletion: { result in
                     apple(result)
                 }
-                .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
-                .frame(height: 50)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .signInWithAppleButtonStyle(.white)
+                .frame(height: 54)
+                .clipShape(Capsule())
 
                 if let googleClientId {
                     Button {
@@ -50,39 +48,49 @@ struct SignInView: View {
                         }
                     } label: {
                         Label("Continuar con Google", systemImage: "g.circle.fill")
-                            .font(.system(size: 19, weight: .medium))
-                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .font(.system(size: 20, weight: .medium))
+                            .frame(maxWidth: .infinity, minHeight: 54)
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.6), lineWidth: 1.5))
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.roundedRectangle(radius: 12))
-                    .tint(.primary)
+                    .buttonStyle(PressStyle())
                 }
 
                 if AppConfig.allowsDevelopmentSignIn {
                     HStack {
-                        TextField("Cuenta de pruebas", text: $devName)
+                        TextField("Cuenta de pruebas", text: $devName, prompt: Text("Cuenta de pruebas").foregroundStyle(.white.opacity(0.65)))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                            .textFieldStyle(.roundedBorder)
                         Button("Entrar") {
                             let name = devName.trimmingCharacters(in: .whitespaces)
                             run { try await session.api.signInForDevelopment(subject: name, device: UIDevice.current.name) }
                         }
+                        .fontWeight(.bold)
                         .disabled(devName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    .padding(.top, 8)
+                    .padding(.horizontal, 20)
+                    .frame(height: 54)
+                    .background(.white.opacity(0.14), in: Capsule())
                 }
             }
+            .opacity(busy ? 0.4 : 1)
             .disabled(busy)
-            .overlay { if busy { ProgressView() } }
+            .overlay { if busy { ProgressView().tint(.white).controlSize(.large) } }
+            .padding(.top, 28)
 
             Text("Al continuar aceptas las [normas de uso](\(AppConfig.termsURL.absoluteString)) y la [política de privacidad](\(AppConfig.privacyURL.absoluteString)).")
                 .font(.footnote)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding(.top, 18)
+                .foregroundStyle(.white.opacity(0.8))
+                .padding(.top, 16)
         }
+        .foregroundStyle(.white)
+        .tint(.white)
         .padding(24)
+        .background(Theme.brand.ignoresSafeArea())
+        .onAppear {
+            // The one moment of the app that moves by itself: two bubbles that meet.
+            if still { apart = 0 } else { withAnimation(.spring(duration: 0.9, bounce: 0.28).delay(0.15)) { apart = 0 } }
+        }
     }
 
     private func apple(_ result: Result<ASAuthorization, Error>) {
