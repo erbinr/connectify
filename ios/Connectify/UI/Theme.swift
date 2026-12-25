@@ -5,6 +5,9 @@ enum Theme {
     /// The colours a person can pick for their name and their initials.
     static let palette = ["#2f80ed", "#27ae60", "#eb5757", "#f2994a", "#9b51e0", "#00a8a8", "#d6336c", "#5c6bc0"]
 
+    /// What the server gives to an account that has not picked a colour. Everybody would look the same with it.
+    private static let unchosen = "#2aabee"
+
     static func color(hex: String?) -> Color? {
         guard let hex, hex.hasPrefix("#"), hex.count == 7, let value = UInt32(hex.dropFirst(), radix: 16) else { return nil }
         return Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
@@ -12,7 +15,8 @@ enum Theme {
 
     /// The chosen colour, or one that is always the same for the same person.
     static func color(for user: User) -> Color {
-        color(hex: user.accentColor) ?? color(seed: user.id)
+        guard let chosen = user.accentColor?.lowercased(), chosen != unchosen else { return color(seed: user.id) }
+        return color(hex: chosen) ?? color(seed: user.id)
     }
 
     static func color(seed: String) -> Color {
