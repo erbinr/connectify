@@ -62,6 +62,13 @@ describe('cuenta', () => {
     expect(edited.user).toMatchObject({ displayName: 'Ana María', bio: 'Hola a todos', accentColor: '#ff8800', showLastSeen: false })
     expect((await world.refused('PATCH', '/v1/me', { token: ana.token, body: { bio: 'vendo p.o.r.n.o barato' } })).code).toBe('bio_not_allowed')
     expect((await world.refused('PATCH', '/v1/me', { token: ana.token, body: { displayName: 'P U T A' } })).code).toBe('name_not_allowed')
+    // Ordinary words that merely contain a banned one go through.
+    for (const bio of ['Me encanta conocer gente', 'Estudio economía', 'Vendo artículos', 'Fan de Dickens y de las uvas (grapes)', 'Ignazio, de Scunthorpe', 'Me llamo Vergara']) {
+      await world.api('PATCH', '/v1/me', { token: ana.token, body: { bio } })
+    }
+    for (const bio of ['desnudos gratis', 'los CULOS', 'superporno', 'c-u-l-o', 'put@s', 'p_u_t_a', 'Soy moderadora de Connectify']) {
+      expect((await world.refused('PATCH', '/v1/me', { token: ana.token, body: { bio } })).code, bio).toBe('bio_not_allowed')
+    }
     expect((await world.refused('PATCH', '/v1/me', { token: ana.token, body: { accentColor: 'rojo' } })).code).toBe('invalid_color')
   })
 
