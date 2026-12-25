@@ -37,6 +37,12 @@ describe('cuenta', () => {
     expect((await world.refused('POST', '/v1/me/onboard', { token, body: { ...base, username: 'No Vale' } })).code).toBe('username_format')
     expect((await world.refused('POST', '/v1/me/onboard', { token, body: { ...base, username: 'admin' } })).code).toBe('username_not_allowed')
     expect((await world.refused('POST', '/v1/me/onboard', { token, body: { ...base, username: 'p0rn0_fan' } })).code).toBe('username_not_allowed')
+    for (const username of ['admin1', 'soporte1', 'adminoficial', 'el_admin', 'supp0rt_team', 'ana_oficial', 'm0derador']) {
+      expect((await world.refused('POST', '/v1/me/onboard', { token, body: { ...base, username } })).code, username).toBe('username_not_allowed')
+    }
+    for (const username of ['badminton_ana', 'economista', 'conocer_mundo']) {
+      expect((await world.api('GET', `/v1/username-free?u=${username}`, { token })).free, username).toBe(true)
+    }
     expect((await world.refused('POST', '/v1/me/onboard', { token, body: { ...base, publicKey: 'corta' } })).code).toBe('invalid_key')
     const done = await world.api('POST', '/v1/me/onboard', { token, body: base })
     expect(done.user).toMatchObject({ username: 'perfil_ok', displayName: 'Perfil', onboarded: true, birthDate: '2000-01-31', keyVersion: 1 })
