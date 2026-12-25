@@ -292,4 +292,74 @@ final class ServerTests: XCTestCase {
         await ana.api.signOut()
         XCTAssertFalse(ana.api.isSignedIn)
     }
+
+    func testThePhoneKeepsItsCopyEqualToTheServer() async throws {
+        let ana = try await phone("ana")
+        let beto = try await phone("beto")
+        try await befriend(ana, beto)
+        let chat = try await ana.api.openDirect(with: beto.account.id)
+        let chatOfBeto = try await beto.api.conversation(chat.id)
+        let old = try await beto.messenger.send(.text("de antes"), to: chatOfBeto, clientId: UUID().uuidString).sealed
+
+        let store = MessageStore(file: nil, key: E2E.newGroupKey())
+        let sync = ChatSync(api: ana.api, store: store)
+        // The first pull only marks where to go on from.
+        let first = try await sync.pull()
+        XCTAssertTrue(first.messages.isEmpty)
+
+        var sent: [SealedMessage] = []
+        for text in ["uno", "dos", "tres"] {
+            sent.append(try await beto.messenger.send(.text(text), to: chatOfBeto, clientId: UUID().uuidString).sealed)
+        }
+        let second = try await sync.pull()
+        XCTAssertTrue(sent.allSatisfy { message in second.messages.contains { $0.id == message.id } })
+        let opened = await ana.messenger.open(await store.page(in: chat.id), in: chat)
+        XCTAssertEqual(opened.suffix(3).map(\.body), [.text("uno"), .text("dos"), .text("tres")])
+
+        // Unsent by the other side, and a reaction: both come as changes of messages already here.
+        _ = try await beto.api.unsend(sent[0].id)
+        _ = try await beto.messenger.react("🔥", to: opened.last!, in: chatOfBeto)
+        let third = try await sync.pull()
+        XCTAssertNotNil(third.messages.first { $0.id == sent[0].id }?.unsentAt)
+        let stored = await store.message(sent[2].id)
+        XCTAssertEqual(stored?.reactions.count, 1)
+        let unsent = await store.message(sent[0].id)
+        XCTAssertNotNil(unsent)
+        XCTAssertNil(unsent?.ciphertext)
+
+        // Deleted "for me" on another device of Ana.
+        try await ana.api.hide(messageIds: [sent[1].id])
+        let fourth = try await sync.pull()
+        XCTAssertTrue(fourth.removed.contains(sent[1].id))
+        let hidden = await store.message(sent[1].id)
+        XCTAssertNil(hidden)
+
+        // The older history comes on its own, until the chat is whole.
+        var whole = await sync.isWhole(chat.id)
+        XCTAssertFalse(whole)
+        try await sync.backfill(chat.id)
+        let early = await store.message(old.id)
+        XCTAssertNotNil(early)
+        whole = await sync.isWhole(chat.id)
+        XCTAssertTrue(whole)
+        var count = await store.count(in: chat.id)
+        XCTAssertEqual(count, 3)
+
+        // A message this phone has and the server no longer does is dropped when the chat is checked.
+        var ghost = old
+        ghost.id = UUID().uuidString.lowercased()
+        ghost.seq = sent[1].seq
+        await store.put([ghost])
+        let dropped = try await sync.validate(chat.id)
+        XCTAssertEqual(dropped, [ghost.id])
+        count = await store.count(in: chat.id)
+        XCTAssertEqual(count, 3)
+
+        // Emptied on another device: the copy here empties too.
+        _ = try await ana.api.clear(chat.id)
+        let fifth = try await sync.pull()
+        XCTAssertNotNil(fifth.cleared[chat.id])
+        count = await store.count(in: chat.id)
+        XCTAssertEqual(count, 0)
+    }
 }

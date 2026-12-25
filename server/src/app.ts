@@ -503,6 +503,27 @@ export function createApp(resolve: (c: Context) => Deps | null) {
   // Messages
   // -------------------------------------------------------------------------
 
+  // What changed since the phone last asked, across all its chats. "since" and "after" are the
+  // ones of the previous answer, sent back as they came.
+  v1.get('/sync', async (c) => {
+    const since = c.req.query('since')
+    const afterSeq = c.req.query('after')
+    const limit = c.req.query('limit')
+    if (since !== undefined && (since.length > 40 || Number.isNaN(Date.parse(since)))) bad()
+    if (afterSeq !== undefined && !/^\d{1,18}$/.test(afterSeq)) bad()
+    if (limit !== undefined && !/^\d{1,3}$/.test(limit)) bad()
+    return c.json(
+      await authed(c, 'cx_sync', { p_since: since ?? null, p_after: afterSeq === undefined ? 0 : Number(afterSeq), p_limit: limit === undefined ? 200 : Number(limit) }),
+    )
+  })
+
+  // Which messages of a chat still stand, for the phone to drop the rest.
+  v1.get('/conversations/:id/seqs', async (c) => {
+    const from = c.req.query('from')
+    if (from !== undefined && !/^\d{1,18}$/.test(from)) bad()
+    return c.json(await authed(c, 'cx_message_seqs', { p_conversation: uuid(c.req.param('id')), p_from: from === undefined ? null : Number(from) }))
+  })
+
   v1.get('/conversations/:id/messages', async (c) => {
     const before = c.req.query('before')
     const limit = c.req.query('limit')

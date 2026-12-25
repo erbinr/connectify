@@ -409,6 +409,43 @@ public final class APIClient: Sendable {
         return try await get("conversations/\(conversationId)/messages", query: query)
     }
 
+    /// What changed since the last time this phone asked, across all its chats.
+    public struct Sync: Decodable, Sendable {
+        public struct Cleared: Decodable, Sendable {
+            public var conversationId: String
+            public var clearedAt: Date
+        }
+
+        /// Oldest change first.
+        public var messages: [SealedMessage]
+        /// Messages deleted "for me", maybe on another device.
+        public var hidden: [String]
+        public var cleared: [Cleared]
+        /// Where to ask from next time. Sent back exactly as it came.
+        public var since: String
+        public var after: Int
+        public var more: Bool
+    }
+
+    public func sync(since: String? = nil, after: Int = 0, limit: Int = 200) async throws -> Sync {
+        var query = ["limit": String(limit)]
+        if let since {
+            query["since"] = since
+            query["after"] = String(after)
+        }
+        return try await get("sync", query: query)
+    }
+
+    public struct Standing: Decodable, Sendable {
+        public var seqs: [Int]
+        public var clearedAt: Date?
+    }
+
+    /// Which messages of a chat still exist for this account, from a seq up.
+    public func standing(in conversationId: String, from seq: Int? = nil) async throws -> Standing {
+        try await get("conversations/\(conversationId)/seqs", query: seq.map { ["from": String($0)] } ?? [:])
+    }
+
     public func sendMessage(to conversationId: String, clientId: String, ciphertext: String, epoch: Int, keyVersions: [Int], mediaIds: [String], ephemeral: Bool) async throws -> SealedMessage {
         struct Body: Encodable {
             var clientId: String
@@ -542,7 +579,7 @@ public final class APIClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await http.data(for: request)
+            (data, response) = try await answered(request)
         } catch let error as URLError where error.code == .timedOut {
             throw APIError.timeout
         } catch is CancellationError {
@@ -561,6 +598,20 @@ public final class APIClient: Sendable {
         return (data, http.statusCode)
     }
 
+    /// After a while in the background the system has closed the connections the app had open,
+    /// and the first request finds that out by failing. A second try opens a new one.
+    /// Asking twice is safe: a message carries its own id, and the other routes set a state.
+    private func answered(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await http.data(for: request)
+        } catch let error as URLError where Self.droppedConnection.contains(error.code) {
+            try await Task.sleep(nanoseconds: 250_000_000)
+            return try await http.data(for: request)
+        }
+    }
+
+    private static let droppedConnection: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed, .dnsLookupFailed, .cannotFindHost, .notConnectedToInternet]
+
     private func signedOut() {
         sessions.clear()
         onSignedOut.call()
@@ -570,6 +621,8 @@ public final class APIClient: Sendable {
         var components = URLComponents(url: baseURL.appendingPathComponent("v1/\(path)"), resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
             components.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+            // A "+" is legal in a query, where servers read it as a space. Dates carry one.
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         return components.url!
     }
