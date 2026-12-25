@@ -154,14 +154,10 @@ private struct ZoomScroll: UIViewRepresentable {
             super.layoutSubviews()
             guard let size = picture.image?.size, size.width > 0, size.height > 0, bounds.width > 0 else { return }
             if zoomScale == 1 {
-                // At rest the picture never leaves the panel to the pages and to the pull that closes.
-                isScrollEnabled = false
                 let scale = min(bounds.width / size.width, bounds.height / size.height)
                 laidOut = CGSize(width: size.width * scale, height: size.height * scale)
                 picture.frame.size = laidOut
                 contentSize = laidOut
-            } else {
-                isScrollEnabled = true
             }
             picture.center = CGPoint(x: max(contentSize.width, bounds.width) / 2, y: max(contentSize.height, bounds.height) / 2)
         }
