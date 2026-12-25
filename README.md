@@ -12,7 +12,7 @@ Chat privado para iPhone entre personas que se conocen: mensajes, fotos, notas d
 | --- | --- |
 | `server/` | La API: un Worker de Cloudflare (Hono) con un Durable Object por cuenta para el tiempo real, sobre Postgres (Supabase). |
 | `server/supabase/migrations/` | Las tablas y las reglas, como funciones SQL. Se aplican a mano, nunca de forma automática. |
-| `ios/` | La app (SwiftUI). Llega en el siguiente PR. |
+| `ios/Packages/ConnectifyCore` | El núcleo de la app: API, cifrado y conexión en vivo. Sus tests también corren en Linux (`swift test`); con `CONNECTIFY_TEST_URL=http://127.0.0.1:8787` hacen el recorrido completo contra `npm run dev`. Las pantallas (SwiftUI) llegan en el siguiente PR. |
 | `docs/` | El protocolo de cifrado y sus vectores de prueba. |
 
 El panel de administración es una web aparte, en el repo `connectify-admin`.

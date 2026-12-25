@@ -11,7 +11,7 @@
     "APPLE_BUNDLE_ID": "",
     "APPLE_TEAM_ID": "",
     "GOOGLE_CLIENT_IDS": "",
-    "CONTACT_EMAIL": ""
+    "CONTACT_EMAIL": "soporte@connectify.erbinr.com"
   },
   "triggers": {
     "crons": ["23 4 * * *"]
