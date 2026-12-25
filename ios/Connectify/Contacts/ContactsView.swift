@@ -200,6 +200,7 @@ struct MyPinView: View {
                         .font(.system(size: 44, weight: .bold, design: .monospaced))
                         .kerning(6)
                         .contentTransition(.numericText())
+                        .animation(.snappy, value: account.pin)
                         .textSelection(.enabled)
                         .accessibilityLabel("PIN \(account.pin.map { $0.map(String.init).joined(separator: " ") } ?? "")")
                     Text("Quien tenga tu PIN o tu usuario puede enviarte una solicitud. Tú decides si la aceptas.")
@@ -222,7 +223,7 @@ struct MyPinView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }
             .confirmationDialog("¿Cambiar tu PIN?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Cambiar PIN") {
-                    Task { await session.attempt { try await withAnimation { try await session.regeneratePin() } } }
+                    Task { await session.attempt { try await session.regeneratePin() } }
                 }
                 Button("Cancelar", role: .cancel) {}
             } message: {

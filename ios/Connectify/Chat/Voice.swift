@@ -26,7 +26,7 @@ final class VoiceRecorder {
         guard await AVAudioApplication.requestRecordPermission() else { return false }
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("voz-\(UUID().uuidString).m4a")
             let settings: [String: Any] = [
@@ -119,11 +119,15 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
             player.delegate = self
             player.play()
             self.player = player
-            timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, let player = self.player, player.duration > 0 else { return }
-                    self.progress = player.currentTime / player.duration
-                }
+            followProgress()
+        }
+    }
+
+    private func followProgress() {
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let player = self.player, player.duration > 0 else { return }
+                self.progress = player.currentTime / player.duration
             }
         }
     }

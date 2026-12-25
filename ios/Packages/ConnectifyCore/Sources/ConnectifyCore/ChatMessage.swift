@@ -23,6 +23,11 @@ public struct ChatMessage: Sendable, Equatable, Identifiable {
     public struct Reaction: Sendable, Equatable {
         public var userId: String
         public var emoji: String
+
+        public init(userId: String, emoji: String) {
+            self.userId = userId
+            self.emoji = emoji
+        }
     }
 
     /// The server's id. While it is on its way out, the client id.

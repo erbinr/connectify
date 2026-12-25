@@ -17,3 +17,6 @@ DerivedData/
 xcuserdata/
 *.xcodeproj
 ios/Packages/*/Package.resolved
+
+# Capturas de prueba
+.capturas/
