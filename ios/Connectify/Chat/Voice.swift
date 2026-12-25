@@ -149,6 +149,8 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
 struct VoiceBubble: View {
     let item: Payload.Media
     let tint: Color
+    /// Over the button, which is filled with the tint.
+    var icon: Color = .white
     @Environment(AppSession.self) private var session
     private var player: VoicePlayer { VoicePlayer.shared }
 
@@ -163,12 +165,12 @@ struct VoiceBubble: View {
             } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(icon)
                     .frame(width: 36, height: 36)
                     .background(tint, in: Circle())
                     .contentTransition(.symbolEffect(.replace))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle(scale: 0.88))
             .accessibilityLabel(playing ? "Pausar nota de voz" : "Reproducir nota de voz")
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 1.5) {
@@ -182,7 +184,7 @@ struct VoiceBubble: View {
                 .frame(height: 22)
                 Text(TimeText.duration(ms: item.durationMs ?? 0))
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .opacity(0.75)
             }
         }
         .accessibilityElement(children: .combine)

@@ -20,6 +20,12 @@ enum Theme {
         return color(hex: palette[sum % palette.count]) ?? .accentColor
     }
 
+    /// The logo's two colours. The magenta always carries white on top.
+    static let brand = Color(red: 0xA3 / 255, green: 0x15 / 255, blue: 0x8F / 255)
+    static let pink = Color(red: 0xF8 / 255, green: 0xB8 / 255, blue: 0xEC / 255)
+    /// Behind something of mine that is chosen: a reaction, a member picked for a group.
+    static let pinkSurface = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.36, green: 0.12, blue: 0.32, alpha: 1) : UIColor(red: 0.98, green: 0.84, blue: 0.95, alpha: 1) })
+
     static let outgoingBubble = Color("BubbleOutgoing")
     static let incomingBubble = Color("BubbleIncoming")
     static let chatBackground = Color("ChatBackground")
@@ -31,12 +37,11 @@ extension View {
         overlay(alignment: .top) {
             if let message = text.wrappedValue {
                 Text(message)
-                    .font(.subheadline.weight(.medium))
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                    .padding(.vertical, 12)
+                    .floating(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .padding(.top, 8)
                     .padding(.horizontal, 24)
                     .transition(.move(edge: .top).combined(with: .opacity))

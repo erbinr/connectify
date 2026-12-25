@@ -6,6 +6,8 @@ struct ChatsView: View {
     @State private var path: [String] = []
     @State private var search = ""
     @State private var composing = false
+    @State private var adding = false
+    @State private var offline = false
     @State private var toClear: Conversation?
 
     private var shown: [Conversation] {
@@ -34,14 +36,11 @@ struct ChatsView: View {
                 }
             }
             .listStyle(.plain)
+            .animation(.snappy(duration: 0.3), value: shown.map(\.id))
             .overlay {
                 if session.conversations.isEmpty {
-                    ContentUnavailableView {
-                        Label("Sin chats todavía", systemImage: "bubble.left.and.bubble.right")
-                    } description: {
-                        Text("Añade un contacto con su usuario o su PIN y escríbele.")
-                    } actions: {
-                        Button("Nuevo chat") { composing = true }.buttonStyle(.borderedProminent)
+                    EmptyChats(hasContacts: !session.contacts.friends.isEmpty) {
+                        if session.contacts.friends.isEmpty { adding = true } else { composing = true }
                     }
                 } else if shown.isEmpty {
                     ContentUnavailableView.search(text: search)
@@ -49,8 +48,12 @@ struct ChatsView: View {
             }
             .searchable(text: $search, prompt: "Buscar")
             .refreshable { await session.refresh() }
-            .navigationTitle(session.connected ? "Chats" : "Conectando…")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(offline ? "Conectando…" : "Chats")
+            .task(id: session.connected) {
+                // Most drops last less than a blink: only the ones that stay are worth a word.
+                if !session.connected { try? await Task.sleep(for: .seconds(2)) }
+                if !Task.isCancelled { offline = !session.connected }
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { composing = true } label: { Image(systemName: "square.and.pencil") }
@@ -63,12 +66,44 @@ struct ChatsView: View {
             .sheet(isPresented: $composing) {
                 NewChatView { chat in path = [chat.id] }
             }
+            .sheet(isPresented: $adding) { AddContactView() }
             .clearChatDialog($toClear)
             .onChange(of: session.conversationToOpen, initial: true) { _, id in
                 guard let id else { return }
                 session.conversationToOpen = nil
                 if session.conversation(id) != nil { path = [id] }
             }
+        }
+    }
+}
+
+/// The first thing a new account sees: what to do next, not what is missing.
+private struct EmptyChats: View {
+    let hasContacts: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var apart: CGFloat = 1
+
+    var body: some View {
+        VStack(spacing: 14) {
+            BrandMark(apart: apart, mine: Theme.brand, theirs: Theme.pink)
+                .frame(height: 128)
+                .opacity(1 - apart)
+                .padding(.bottom, 8)
+            Text(hasContacts ? "Escribe a alguien" : "Añade a la primera persona")
+                .font(.system(.title2, design: .rounded).weight(.bold))
+            Text(hasContacts ? "Elige un contacto y empieza el chat." : "Pídele su PIN de 6 caracteres o su usuario. Cuando acepte, ya pueden hablar.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button(hasContacts ? "Nuevo chat" : "Añadir contacto", action: action)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .padding(.top, 6)
+        }
+        .padding(.horizontal, 40)
+        .onAppear {
+            if still { apart = 0 } else { withAnimation(.spring(duration: 0.7, bounce: 0.25)) { apart = 0 } }
         }
     }
 }
@@ -163,8 +198,6 @@ struct ChatRow: View {
     private var preview: ChatMessage? { session.previews[conversation.id] }
 
     private var subtitle: String {
-        let typists = session.typists(in: conversation.id)
-        if !typists.isEmpty { return "escribiendo…" }
         if let draft = session.pending.last(where: { $0.conversationId == conversation.id }) {
             return draft.message(senderId: session.me).preview
         }
@@ -182,64 +215,49 @@ struct ChatRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     Text(conversation.name(for: session.me))
-                        .font(.body.weight(.semibold))
+                        .font(.system(.body, design: .rounded).weight(.semibold))
                         .lineLimit(1)
                     if conversation.isMuted() {
                         Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 4)
                     if let preview, preview.senderId == session.me, !preview.isGone {
-                        Ticks(message: preview, conversation: conversation).font(.caption)
+                        Ticks(receipt: Receipt(preview, in: conversation, me: session.me)).font(.caption)
                     }
                     Text(TimeText.short(conversation.lastMessageAt))
                         .font(.footnote)
                         .foregroundStyle(conversation.unread > 0 ? Color.accentColor : .secondary)
                 }
                 HStack(alignment: .top) {
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(session.typists(in: conversation.id).isEmpty ? Color.secondary : Color.accentColor)
-                        .lineLimit(2)
+                    if !session.typists(in: conversation.id).isEmpty {
+                        TypingDots(color: .accentColor, size: 6).frame(height: 20).transition(.opacity)
+                    } else if let draft = session.drafts[conversation.id] {
+                        (Text("Borrador: ").foregroundStyle(Color.accentColor) + Text(draft).foregroundStyle(.secondary))
+                            .font(.subheadline)
+                            .lineLimit(2)
+                    } else {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(conversation.unread > 0 && !conversation.isMuted() ? .primary : .secondary)
+                            .lineLimit(2)
+                    }
                     Spacer(minLength: 4)
                     if conversation.unread > 0 {
                         Text("\(conversation.unread)")
-                            .font(.footnote.weight(.semibold))
+                            .font(.system(.footnote, design: .rounded).weight(.bold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(conversation.isMuted() ? Color.gray : Color.accentColor, in: Capsule())
+                            .contentTransition(.numericText())
+                            .padding(.horizontal, 6)
+                            .frame(minWidth: 22, minHeight: 22)
+                            .background(conversation.isMuted() ? Color.gray : Theme.brand, in: Capsule())
+                            .transition(.scale.combined(with: .opacity))
                             .accessibilityLabel("\(conversation.unread) sin leer")
                     }
                 }
             }
         }
-        .padding(.vertical, 2)
-    }
-}
-
-/// One tick: the server has it. Two: it reached the other phone. Two in colour: read.
-struct Ticks: View {
-    let message: ChatMessage
-    let conversation: Conversation
-    @Environment(AppSession.self) private var session
-
-    var body: some View {
-        switch message.delivery {
-        case .sending:
-            Image(systemName: "clock").foregroundStyle(.secondary).accessibilityLabel("Enviando")
-        case .failed:
-            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red).accessibilityLabel("No enviado")
-        case .sent:
-            let others = conversation.members.filter { $0.id != session.me }
-            let read = !others.isEmpty && others.allSatisfy { ($0.lastReadAt ?? .distantPast) >= message.createdAt }
-            let delivered = !others.isEmpty && others.allSatisfy { ($0.lastDeliveredAt ?? .distantPast) >= message.createdAt }
-            if read {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor).accessibilityLabel("Leído")
-            } else if delivered {
-                Image(systemName: "checkmark.circle").foregroundStyle(.secondary).accessibilityLabel("Entregado")
-            } else {
-                Image(systemName: "checkmark").foregroundStyle(.secondary).accessibilityLabel("Enviado")
-            }
-        }
+        .padding(.vertical, 5)
+        .animation(.snappy(duration: 0.22), value: conversation.unread)
+        .animation(.snappy(duration: 0.22), value: session.typists(in: conversation.id))
     }
 }

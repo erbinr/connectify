@@ -67,9 +67,9 @@ struct PersonRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Avatar(user, size: 40, online: session.isOnline(user.id))
+            Avatar(user, size: 44, online: session.isOnline(user.id))
             VStack(alignment: .leading, spacing: 1) {
-                Text(user.name).font(.body.weight(.medium)).lineLimit(1)
+                Text(user.name).font(.system(.body, design: .rounded).weight(.semibold)).lineLimit(1)
                 Text(detail ?? user.handle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -103,6 +103,8 @@ struct GroupEditorView: View {
                         HStack {
                             PersonRow(user: friend.user)
                             Image(systemName: chosen.contains(friend.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .contentTransition(.symbolEffect(.replace))
                                 .foregroundStyle(chosen.contains(friend.id) ? Color.accentColor : .secondary)
                         }
                     }
