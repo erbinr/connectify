@@ -11,6 +11,7 @@ struct ContactProfileView: View {
     @State private var reporting = false
     @State private var confirmingBlock = false
     @State private var confirmingRemove = false
+    @State private var blocked = false
 
     private var current: User { session.user(user.id) ?? user }
     private var friend: Friend? { session.friend(user.id) }
@@ -71,10 +72,16 @@ struct ContactProfileView: View {
                     if friend != nil {
                         Button(role: .destructive) { confirmingRemove = true } label: { Label("Eliminar contacto", systemImage: "person.badge.minus") }
                     }
-                    Button(role: .destructive) { confirmingBlock = true } label: { Label("Bloquear", systemImage: "hand.raised") }
+                    if blocked {
+                        Button {
+                            Task { if await session.attempt({ try await session.api.unblock(current.id) }) { blocked = false } }
+                        } label: { Label("Desbloquear", systemImage: "hand.raised.slash") }
+                    } else {
+                        Button(role: .destructive) { confirmingBlock = true } label: { Label("Bloquear", systemImage: "hand.raised") }
+                    }
                     Button(role: .destructive) { reporting = true } label: { Label("Denunciar", systemImage: "exclamationmark.bubble") }
                 } footer: {
-                    Text("Al bloquear, no podrá escribirte ni volver a enviarte solicitudes. No se le avisa.")
+                    Text(blocked ? "No puede escribirte ni enviarte solicitudes." : "Al bloquear, no podrá escribirte ni volver a enviarte solicitudes. No se le avisa.")
                 }
             }
             .listSectionSpacing(16)
@@ -82,6 +89,11 @@ struct ContactProfileView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }
             .sheet(isPresented: $reporting) { ReportSheet(target: .user(id: current.id), blockUserId: current.id) }
+            // Blocking takes the contact away, so only somebody who is not one can be blocked.
+            .task(id: "\(reporting) \(friend == nil)") {
+                guard !reporting, friend == nil else { return }
+                if let list = try? await session.api.blocked() { withAnimation { blocked = list.contains { $0.id == current.id } } }
+            }
             .confirmationDialog("¿Bloquear a \(current.name)?", isPresented: $confirmingBlock, titleVisibility: .visible) {
                 Button("Bloquear", role: .destructive) {
                     Task {
