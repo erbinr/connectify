@@ -107,12 +107,14 @@ private struct MessageList: View {
     @State private var atBottom = true
     /// The row held in place while the list grows, above or below it.
     @State private var position: String?
+    @State private var keeper = ScrollKeeper()
 
     var body: some View {
         let conversation = session.conversation(conversationId)
         let thread = session.threads[conversationId]
         let rows = conversation.map { ChatRowModel.build(session.messages(in: conversationId), in: $0, me: session.me, person: session.user) } ?? []
         let typist = session.typists(in: conversationId).first
+        let early = thread?.hasMore == true && rows.count > 30 ? rows[30].id : nil
         var actions = actions
         actions.jump = { id in withAnimation(.snappy) { position = id } }
         return ScrollView {
@@ -123,7 +125,7 @@ private struct MessageList: View {
                         .task(id: rows.first?.id) {
                             // Stops by itself when a page arrives. Without network, tries again.
                             while !Task.isCancelled {
-                                await session.loadOlder(conversationId)
+                                await session.loadOlder(conversationId) { keeper.hold() }
                                 try? await Task.sleep(for: .seconds(2))
                             }
                         }
@@ -132,6 +134,10 @@ private struct MessageList: View {
                 }
                 ForEach(rows) { row in
                     MessageRow(row: row, actions: actions).equatable()
+                        .onAppear {
+                            // Asked for well before the top, so older messages come in out of sight.
+                            if row.id == early { Task { await session.loadOlder(conversationId) { keeper.hold() } } }
+                        }
                 }
                 if let typist {
                     TypingRow(person: conversation?.isGroup == true ? session.user(typist) : nil)
@@ -142,6 +148,7 @@ private struct MessageList: View {
             }
             .scrollTargetLayout()
             .padding(.horizontal, 10)
+            .background { ScrollFinder(keeper: keeper) }
             .animation(.snappy(duration: 0.25), value: typist)
         }
         .scrollPosition(id: $position, anchor: .bottom)

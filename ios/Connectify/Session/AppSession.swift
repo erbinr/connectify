@@ -568,7 +568,8 @@ final class AppSession {
         if let gone = try? await sync.validate(conversationId), !gone.isEmpty { drop(Set(gone)) }
     }
 
-    func loadOlder(_ conversationId: String) async {
+    /// `adding` runs right before the older messages go on screen.
+    func loadOlder(_ conversationId: String, adding: () -> Void = {}) async {
         guard let messenger, let chat = conversation(conversationId), let thread = threads[conversationId],
               thread.loaded, thread.hasMore, !thread.loadingOlder, let oldest = thread.messages.first else { return }
         threads[conversationId]?.loadingOlder = true
@@ -581,6 +582,7 @@ final class AppSession {
         let opened = await messenger.open(page.filter { !isGone($0) }, in: chat)
         let more = await hasOlder(conversationId, than: page.first?.seq)
         // All in one step: the list asks for the next page as soon as it sees this one.
+        adding()
         add(opened, to: conversationId)
         threads[conversationId]?.hasMore = more
     }
