@@ -37,7 +37,7 @@ struct ChatsView: View {
             .listStyle(.plain)
             .animation(.snappy(duration: 0.3), value: shown.map(\.id))
             .overlay {
-                if session.conversations.isEmpty {
+                if shown.isEmpty, search.isEmpty {
                     EmptyChats(hasContacts: !session.contacts.friends.isEmpty) {
                         if session.contacts.friends.isEmpty { adding = true } else { composing = true }
                     }
@@ -142,7 +142,9 @@ private struct ChatSwipes: ViewModifier {
     func body(content: Content) -> some View {
         content
             .swipeActions(edge: .trailing) {
-                Button(role: .destructive) { toClear = chat } label: { Label(chat.isGroup ? "Vaciar" : "Eliminar", systemImage: "trash") }
+                // Without the destructive role: with it the row goes away before the person confirms.
+                Button { toClear = chat } label: { Label(chat.isGroup ? "Vaciar" : "Eliminar", systemImage: "trash") }
+                    .tint(.red)
                 Button {
                     Task { await session.setArchived(chat.id, !chat.archived) }
                 } label: {
@@ -152,7 +154,7 @@ private struct ChatSwipes: ViewModifier {
                 Button {
                     Task { await session.setMute(chat.id, chat.isMuted() ? .off : .forever) }
                 } label: {
-                    Label(chat.isMuted() ? "Activar sonido" : "Silenciar", systemImage: chat.isMuted() ? "bell" : "bell.slash")
+                    Label(chat.isMuted() ? "Activar" : "Silenciar", systemImage: chat.isMuted() ? "bell" : "bell.slash")
                 }
                 .tint(.orange)
             }
