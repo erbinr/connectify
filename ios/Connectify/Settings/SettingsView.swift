@@ -86,7 +86,14 @@ struct EditProfileView: View {
 
     private var changed: Bool {
         guard let user = session.account?.user else { return false }
-        return displayName != user.displayName || username != user.username || bio != user.bio
+        return newName(user) != nil || username != user.username || bio.trimmingCharacters(in: .whitespacesAndNewlines) != user.bio
+    }
+
+    /// Nil when it is the same. An empty field shows the username, so it is not a change by itself.
+    private func newName(_ user: User) -> String? {
+        let typed = displayName.trimmingCharacters(in: .whitespaces)
+        let shown = user.displayName == user.username ? "" : user.displayName
+        return typed == shown ? nil : typed
     }
 
     var body: some View {
@@ -157,10 +164,16 @@ struct EditProfileView: View {
                     guard let user = session.account?.user else { return }
                     let patch = APIClient.ProfilePatch(
                         username: username != user.username ? username : nil,
-                        displayName: displayName != user.displayName ? displayName.trimmingCharacters(in: .whitespaces) : nil,
+                        displayName: newName(user),
                         bio: bio != user.bio ? bio.trimmingCharacters(in: .whitespacesAndNewlines) : nil
                     )
-                    if await session.attempt({ try await session.updateProfile(patch) }) { dismiss() }
+                    if patch.username == nil {
+                        // Only the username can be taken: the rest shows at once and is sent on the way out.
+                        dismiss()
+                        await session.attempt { try await session.updateProfile(patch) }
+                    } else if await session.attempt({ try await session.updateProfile(patch) }) {
+                        dismiss()
+                    }
                 } label: { Text("Guardar") }
                 .disabled(!changed || !Rules.isUsername(username))
             }
@@ -180,7 +193,7 @@ struct EditProfileView: View {
                     uploading = false
                     picked = nil
                 }
-                guard let data = try? await item.loadTransferable(type: Data.self), let jpeg = ImageTools.avatar(data) else {
+                guard let data = try? await item.loadTransferable(type: Data.self), let jpeg = await Task.detached(priority: .userInitiated, operation: { ImageTools.avatar(data) }).value else {
                     session.notice = "No se pudo leer esa foto."
                     return
                 }

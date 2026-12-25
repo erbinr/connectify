@@ -4,10 +4,13 @@ import UIKit
 
 /// A photo ready to send: reduced and drawn again, so nothing the camera wrote (place, device,
 /// date) travels with it.
-struct PreparedPhoto: Sendable {
+struct PreparedPhoto: Sendable, Identifiable {
+    let id = UUID()
     var jpeg: Data
     var width: Int
     var height: Int
+    /// Small, for the tray over the keyboard: drawing the full photo there stalls the typing.
+    var thumbnail: UIImage?
 }
 
 enum ImageTools {
@@ -29,7 +32,8 @@ enum ImageTools {
             image.draw(in: CGRect(origin: .zero, size: target))
         }
         guard let jpeg = drawn.jpegData(compressionQuality: quality) else { return nil }
-        return PreparedPhoto(jpeg: jpeg, width: Int(target.width), height: Int(target.height))
+        let thumbnail = drawn.preparingThumbnail(of: CGSize(width: 240 * target.width / min(target.width, target.height), height: 240 * target.height / min(target.width, target.height)))
+        return PreparedPhoto(jpeg: jpeg, width: Int(target.width), height: Int(target.height), thumbnail: thumbnail)
     }
 
     /// A square profile photo, small enough for the server's limit.

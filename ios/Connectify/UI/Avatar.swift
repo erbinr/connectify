@@ -12,7 +12,8 @@ struct Avatar: View {
     var size: CGFloat = 44
     var online = false
     @Environment(AppSession.self) private var session
-    @State private var image: UIImage?
+    /// With the id it belongs to, so that a reused row never shows somebody else's face.
+    @State private var loaded: (id: String, image: UIImage)?
 
     init(_ user: User, size: CGFloat = 44, online: Bool = false) {
         subject = .user(user)
@@ -28,6 +29,11 @@ struct Avatar: View {
     private var avatarId: String? {
         if case .user(let user) = subject { return user.avatarId }
         return nil
+    }
+
+    private var image: UIImage? {
+        guard let avatarId else { return nil }
+        return Pictures.shared.ready("avatar.\(avatarId)") ?? (loaded?.id == avatarId ? loaded?.image : nil)
     }
 
     var body: some View {
@@ -49,9 +55,10 @@ struct Avatar: View {
             }
         }
         .task(id: avatarId) {
-            image = nil
-            guard let avatarId, let data = await session.avatar(avatarId) else { return }
-            image = UIImage(data: data)
+            guard let avatarId, image == nil, let data = await session.avatar(avatarId),
+                  let decoded = await Pictures.decode(data, maxPixels: 400) else { return }
+            Pictures.shared.keep(decoded, as: "avatar.\(avatarId)")
+            loaded = (avatarId, decoded)
         }
         .accessibilityHidden(true)
     }

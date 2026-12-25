@@ -1,6 +1,7 @@
 import ConnectifyCore
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 import UserNotifications
 
@@ -38,6 +39,8 @@ final class AppSession {
     /// chat id → who is typing → until when
     var typing: [String: [String: Date]] = [:]
     var presence: [String: Presence] = [:]
+    /// What was left half written in each chat. Sealed on disk like everything else.
+    private(set) var drafts: [String: String] = [:]
     /// Contacts whose key changed, with the moment this phone noticed.
     var keyChanges: [String: Date] = [:]
     private(set) var connected = false
@@ -55,9 +58,9 @@ final class AppSession {
     private(set) var messenger: Messenger?
     private var socket: LiveSocket?
     private var socketTask: Task<Void, Never>?
-    private var flushing = false
-    private var lastTypingSent: [String: Date] = [:]
-    private var pushToken: String?
+    @ObservationIgnored private var flushing = false
+    @ObservationIgnored private var lastTypingSent: [String: Date] = [:]
+    @ObservationIgnored private var pushToken: String?
 
     init() {
         let local = KeychainStore(service: AppConfig.keychainService)
@@ -166,8 +169,18 @@ final class AppSession {
     }
 
     func signOut() async {
-        if let pushToken { try? await api.unregisterPush(token: pushToken) }
-        await api.signOut()
+        // The chats leave the screen now. The server gets a few seconds to hear about it, no more.
+        phase = .loading
+        let goodbye = Task { [api, pushToken] in
+            if let pushToken { try? await api.unregisterPush(token: pushToken) }
+            await api.signOut()
+        }
+        let limit = Task {
+            try? await Task.sleep(for: .seconds(4))
+            goodbye.cancel()
+        }
+        await goodbye.value
+        limit.cancel()
         await wipe()
     }
 
@@ -198,6 +211,9 @@ final class AppSession {
         typing = [:]
         presence = [:]
         keyChanges = [:]
+        drafts = [:]
+        lastTypingSent = [:]
+        Pictures.shared.forgetAll()
         connected = false
         activeConversationId = nil
         await disk.removeAll()
@@ -216,10 +232,12 @@ final class AppSession {
         }
         if let saved = await disk.load(Contacts.self, from: "contacts.json") { contacts = saved }
         pending = await disk.load([PendingMessage].self, from: "outbox.json") ?? []
+        drafts = await disk.load([String: String].self, from: "drafts.json") ?? [:]
         startSocket()
         await refresh()
-        await Push.shared.enable(for: self)
         await flush()
+        // Last and apart: the question can stay unanswered on screen for as long as the person wants.
+        Task { await Push.shared.enable(for: self) }
     }
 
     /// Loads contacts and chats again. Safe to call at any time.
@@ -346,6 +364,14 @@ final class AppSession {
             show(error)
             return false
         }
+    }
+
+    func keepDraft(_ text: String, in conversationId: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard drafts[conversationId] ?? "" != trimmed else { return }
+        drafts[conversationId] = trimmed.isEmpty ? nil : trimmed
+        let snapshot = drafts
+        Task { await disk.save(snapshot, as: "drafts.json") }
     }
 
     // MARK: Chats
@@ -755,8 +781,10 @@ final class AppSession {
                     let file = item.files[index]
                     guard let bytes = await media.read(file.name) else { throw APIError(status: 400, message: "El archivo ya no está en el teléfono.", code: "missing_file") }
                     let done = try await messenger.upload(bytes, mime: file.mime, width: file.width, height: file.height, durationMs: file.durationMs, waveform: file.waveform)
-                    // The sender keeps the open copy under the real id: no need to download it back.
+                    // The sender keeps the open copy under the real id: no need to download it back,
+                    // nor to decode it again when the bubble changes from one id to the other.
                     await media.write(bytes, as: done.id)
+                    Pictures.shared.copy(from: file.name, to: done.id)
                     item.files[index].uploaded = done
                     uploaded.append(done)
                     if let at = pending.firstIndex(where: { $0.clientId == item.clientId }) { pending[at] = item }
@@ -795,9 +823,12 @@ final class AppSession {
     /// Puts a message that the server has in its chat and in the list of chats.
     private func place(_ message: ChatMessage, sealed: SealedMessage) {
         let id = message.conversationId
-        if var thread = threads[id] {
-            thread.messages = merge(thread.messages, with: [message])
-            threads[id] = thread
+        if threads[id] != nil {
+            if id == activeConversationId {
+                withAnimation(.snappy(duration: 0.28)) { put(message, in: id) }
+            } else {
+                put(message, in: id)
+            }
         }
         guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         let isLatest = (conversations[index].lastMessage?.seq ?? -1) <= sealed.seq
@@ -807,6 +838,18 @@ final class AppSession {
             previews[id] = message
         }
         saveChats()
+    }
+
+    /// Almost always the newest message or one already there: neither needs the whole list sorted again.
+    private func put(_ message: ChatMessage, in id: String) {
+        guard let messages = threads[id]?.messages else { return }
+        if let index = messages.lastIndex(where: { $0.id == message.id }) {
+            if messages[index] != message { threads[id]?.messages[index] = message }
+        } else if (messages.last?.seq ?? -1) < message.seq {
+            threads[id]?.messages.append(message)
+        } else {
+            threads[id]?.messages = merge(messages, with: [message])
+        }
     }
 
     // MARK: Acting on messages
@@ -821,7 +864,9 @@ final class AppSession {
 
     private func show(_ message: ChatMessage) {
         let id = message.conversationId
-        if let index = threads[id]?.messages.firstIndex(where: { $0.id == message.id }) { threads[id]?.messages[index] = message }
+        if let index = threads[id]?.messages.lastIndex(where: { $0.id == message.id }) {
+            withAnimation(.snappy(duration: 0.22)) { threads[id]?.messages[index] = message }
+        }
         if previews[id]?.id == message.id { previews[id] = message }
     }
 
@@ -861,7 +906,7 @@ final class AppSession {
         let id = message.conversationId
         let thread = threads[id]
         let preview = previews[id]
-        threads[id]?.messages.removeAll { $0.id == message.id }
+        withAnimation(.snappy(duration: 0.22)) { threads[id]?.messages.removeAll { $0.id == message.id } }
         if preview?.id == message.id { previews[id] = threads[id]?.messages.last }
         do {
             try await api.hide(messageIds: [message.id])
@@ -970,6 +1015,11 @@ final class AppSession {
             }
         case .typing(let conversationId, let userId):
             typing[conversationId, default: [:]][userId] = Date().addingTimeInterval(5)
+            // Nothing else redraws the screen when the five seconds are over.
+            Task {
+                try? await Task.sleep(for: .seconds(5.1))
+                if let until = typing[conversationId]?[userId], until <= Date() { typing[conversationId]?[userId] = nil }
+            }
         case .presence(let userId, let online, let lastSeenAt):
             presence[userId] = Presence(online: online, lastSeenAt: lastSeenAt)
         case .user(let user):

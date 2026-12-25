@@ -21,6 +21,13 @@ final class Pictures {
         cache.setObject(image, forKey: name as NSString, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4))
     }
 
+    /// The same picture under another id, at every size it was decoded.
+    func copy(from old: String, to new: String) {
+        for size in MediaImage.sizes {
+            if let image = ready("\(old)@\(size)") { keep(image, as: "\(new)@\(size)") }
+        }
+    }
+
     func forgetAll() {
         cache.removeAllObjects()
     }
@@ -43,17 +50,20 @@ final class Pictures {
 
 /// A photo of a message: opened from the sealed cache or downloaded, then decoded once.
 struct MediaImage: View {
+    /// In a bubble, and full screen.
+    static let sizes = [900, 2400]
+
     let item: Payload.Media
-    var maxPixels: CGFloat = 900
+    var maxPixels = MediaImage.sizes[0]
     @Environment(AppSession.self) private var session
     @State private var image: UIImage?
     @State private var failed = false
 
-    private var name: String { "\(item.id)@\(Int(maxPixels))" }
+    private var name: String { "\(item.id)@\(maxPixels)" }
 
     var body: some View {
         ZStack {
-            if let image = image ?? Pictures.shared.ready(name) {
+            if let image = Pictures.shared.ready(name) ?? image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Rectangle().fill(Color(.tertiarySystemFill))
@@ -69,7 +79,8 @@ struct MediaImage: View {
                 image = ready
                 return
             }
-            guard let data = await session.file(item), let decoded = await Pictures.decode(data, maxPixels: maxPixels) else {
+            failed = false
+            guard let data = await session.file(item), let decoded = await Pictures.decode(data, maxPixels: CGFloat(maxPixels)) else {
                 failed = true
                 return
             }
