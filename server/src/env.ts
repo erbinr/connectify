@@ -11,6 +11,8 @@ export type AppEnv = {
   /** Sign in with Apple key (.p8 and its Key ID), to exchange and revoke grants (secrets). */
   APPLE_SIGNIN_KEY?: string
   APPLE_SIGNIN_KEY_ID?: string
+  /** The domain passkeys belong to, such as connectify.erbinr.com. It must serve the association file with the app. Without it there are no passkeys. */
+  PASSKEY_RP_ID?: string
   /** Google OAuth client ids that may sign in, separated by commas (the app's and the admin panel's). */
   GOOGLE_CLIENT_IDS?: string
   /** 32 random bytes in base64 (secret): seals Apple's refresh tokens before they are stored. */

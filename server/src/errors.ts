@@ -51,6 +51,10 @@ const RULES: Record<string, [status: number, message: string]> = {
   stale_epoch: [409, 'El grupo cambió mientras tanto. Inténtalo otra vez.'],
   cannot_send: [403, 'Ya no puedes escribir en este chat.'],
   forbidden: [403, 'No tienes permiso para hacer eso.'],
+  challenge_expired: [400, 'Tardó demasiado. Vuelve a intentarlo.'],
+  passkey_invalid: [400, 'No pudimos comprobar tu passkey. Inténtalo otra vez.'],
+  passkey_limit: [400, 'Ya tienes el máximo de passkeys. Quita una para añadir otra.'],
+  last_sign_in: [409, 'Es tu única forma de entrar. Añade otra antes de quitarla.'],
   not_found: [404, 'No lo hemos encontrado.'],
   rate_limited: [429, 'Demasiados intentos. Espera un poco y vuelve a probar.'],
 }

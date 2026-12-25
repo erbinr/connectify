@@ -11,6 +11,7 @@
     "APPLE_BUNDLE_ID": "",
     "APPLE_TEAM_ID": "",
     "GOOGLE_CLIENT_IDS": "",
+    "PASSKEY_RP_ID": "connectify.erbinr.com",
     "CONTACT_EMAIL": "soporte@connectify.erbinr.com"
   },
   "triggers": {

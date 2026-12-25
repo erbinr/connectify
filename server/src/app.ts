@@ -14,6 +14,7 @@ import { HttpError, ruleError } from './errors.ts'
 import { stripJpegMetadata } from './jpeg.ts'
 import { byAccount, type Addressed, type Live } from './live.ts'
 import { appleRefreshToken, appleRevoke, seal, unseal, verifyApple, verifyGoogle, type AppleKeys, type Identity } from './oauth.ts'
+import { credentialId, newChallenge, verifyAssertion, verifyRegistration } from './passkey.ts'
 import { landingPage, privacyPage, supportPage, termsPage } from './pages.ts'
 import type { Storage } from './storage.ts'
 import { iceServers } from './turn.ts'
@@ -125,6 +126,12 @@ export function createApp(resolve: (c: Context) => Deps | null) {
   app.get('/', (c) => html(c, landingPage(resolve(c)?.env.CONTACT_EMAIL)))
   app.get('/privacidad', (c) => html(c, privacyPage(resolve(c)?.env.CONTACT_EMAIL)))
   app.get('/normas', (c) => html(c, termsPage(resolve(c)?.env.CONTACT_EMAIL)))
+  // Lets the iPhone app use the passkeys of this domain.
+  app.get('/.well-known/apple-app-site-association', (c) => {
+    const env = resolve(c)?.env
+    if (!env?.APPLE_TEAM_ID || !env.APPLE_BUNDLE_ID) return c.json({ error: 'not_configured' }, 404)
+    return c.json({ webcredentials: { apps: [`${env.APPLE_TEAM_ID}.${env.APPLE_BUNDLE_ID}`] } })
+  })
   app.get('/soporte', (c) => html(c, supportPage(resolve(c)?.env.CONTACT_EMAIL)))
 
   const v1 = new Hono<{ Variables: Variables }>()
@@ -189,6 +196,7 @@ export function createApp(resolve: (c: Context) => Deps | null) {
     return c.json({
       minAge: 13,
       contactEmail: env.CONTACT_EMAIL ?? null,
+      passkeyDomain: env.PASSKEY_RP_ID ?? null,
       googleClientIds: (env.GOOGLE_CLIENT_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean),
       maxBlobBytes: MAX_BLOB_BYTES,
       maxAvatarBytes: MAX_AVATAR_BYTES,
@@ -238,6 +246,53 @@ export function createApp(resolve: (c: Context) => Deps | null) {
     return openSession(c, identity, optionalText(body.device, 80), null)
   })
 
+  // Passkeys. Each step starts with a challenge that is good once and for five minutes.
+  function passkeyDomain(c: Ctx): string {
+    const domain = c.get('deps').env.PASSKEY_RP_ID
+    if (!domain) throw new HttpError(503, 'Las passkeys no están configuradas.', { code: 'not_configured' })
+    return domain
+  }
+
+  // "register" makes a new account with a passkey; "login" enters one that has it.
+  v1.post('/auth/passkey/challenge', async (c) => {
+    const rpId = passkeyDomain(c)
+    const body = await jsonBody(c)
+    if (body.kind !== 'register' && body.kind !== 'login') bad()
+    const challenge = newChallenge()
+    await call(c, 'cx_passkey_challenge', { p_sid: null, p_kind: body.kind, p_challenge: challenge })
+    // A new account has no name yet: the phone shows this one next to the passkey.
+    return c.json({ challenge, rpId, userId: body.kind === 'register' ? newChallenge().slice(0, 22) : null })
+  })
+
+  v1.post('/auth/passkey/register', async (c) => {
+    const rpId = passkeyDomain(c)
+    const body = await jsonBody(c)
+    const challenge = text(body.challenge, 64)
+    const passkey = await verifyRegistration({ clientDataJSON: body.clientDataJSON, attestationObject: body.attestationObject }, challenge, rpId)
+    const token = newToken()
+    const result = await call(c, 'cx_passkey_register', {
+      p_sid: null, p_challenge: challenge, p_credential_id: passkey.credentialId, p_public_key: passkey.publicKey, p_sign_count: passkey.signCount,
+      p_token_hash: await sha256Hex(token), p_device: optionalText(body.device, 80) ?? '', p_ttl_s: SESSION_TTL_SECONDS,
+    })
+    return c.json({ token, expiresIn: SESSION_TTL_SECONDS, user: result.user, isNew: result.isNew })
+  })
+
+  v1.post('/auth/passkey/login', async (c) => {
+    const rpId = passkeyDomain(c)
+    const body = await jsonBody(c)
+    const challenge = text(body.challenge, 64)
+    const id = credentialId(body.credentialId)
+    const known = (await c.get('deps').db.call<{ publicKey: string; signCount: number } | null>('cx_passkey_get', { p_credential_id: id })) ?? null
+    if (!known) throw new HttpError(400, 'Esa passkey no es de ninguna cuenta de Connectify.', { code: 'passkey_unknown' })
+    const { signCount } = await verifyAssertion({ clientDataJSON: body.clientDataJSON, authenticatorData: body.authenticatorData, signature: body.signature }, known.publicKey, challenge, rpId)
+    const token = newToken()
+    const result = await call(c, 'cx_passkey_login', {
+      p_challenge: challenge, p_credential_id: id, p_sign_count: signCount,
+      p_token_hash: await sha256Hex(token), p_device: optionalText(body.device, 80) ?? '', p_ttl_s: SESSION_TTL_SECONDS,
+    })
+    return c.json({ token, expiresIn: SESSION_TTL_SECONDS, user: result.user, isNew: result.isNew })
+  })
+
   // Only on a laptop and in tests: there is no Apple or Google there.
   v1.post('/auth/dev', async (c) => {
     if (c.get('deps').env.DEV_LOGIN !== '1') throw ruleError('not_found', 'auth.dev')
@@ -259,6 +314,31 @@ export function createApp(resolve: (c: Context) => Deps | null) {
   // -------------------------------------------------------------------------
 
   v1.get('/me', async (c) => c.json(await authed(c, 'cx_me', { p_ttl_s: SESSION_TTL_SECONDS })))
+
+  // Passkeys of the account: see them, add one, take one off.
+  v1.get('/me/passkeys', async (c) => c.json(await authed(c, 'cx_passkeys')))
+
+  v1.post('/me/passkeys/challenge', async (c) => {
+    const rpId = passkeyDomain(c)
+    const challenge = newChallenge()
+    const mine = await authed(c, 'cx_passkey_challenge', { p_kind: 'register', p_challenge: challenge })
+    return c.json({ challenge, rpId, userId: mine.userId, username: mine.username, displayName: mine.displayName, exclude: mine.credentialIds })
+  })
+
+  v1.post('/me/passkeys', async (c) => {
+    const rpId = passkeyDomain(c)
+    const body = await jsonBody(c)
+    const challenge = text(body.challenge, 64)
+    const passkey = await verifyRegistration({ clientDataJSON: body.clientDataJSON, attestationObject: body.attestationObject }, challenge, rpId)
+    return c.json(
+      await authed(c, 'cx_passkey_register', {
+        p_challenge: challenge, p_credential_id: passkey.credentialId, p_public_key: passkey.publicKey, p_sign_count: passkey.signCount,
+        p_token_hash: '', p_device: optionalText(body.device, 80) ?? '', p_ttl_s: SESSION_TTL_SECONDS,
+      }),
+    )
+  })
+
+  v1.delete('/me/passkeys/:id', async (c) => c.json(await authed(c, 'cx_passkey_remove', { p_credential_id: credentialId(c.req.param('id')) })))
 
   v1.get('/username-free', async (c) => c.json(await authed(c, 'cx_username_free', { p_username: text(c.req.query('u'), 40) })))
 
