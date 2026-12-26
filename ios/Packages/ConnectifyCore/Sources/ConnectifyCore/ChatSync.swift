@@ -121,6 +121,12 @@ public actor ChatSync {
         await store.forget(conversationId)
     }
 
+    /// Stops what is on its way. The copy stays as it is.
+    public func pause() {
+        pulling?.cancel()
+        checked = [:]
+    }
+
     public func reset() async {
         pulling?.cancel()
         checked = [:]

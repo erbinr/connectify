@@ -31,8 +31,53 @@ struct RootView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if session.phase == .ready, let undoable = session.undoable {
+                UndoBar(undoable: undoable)
+                    .padding(.bottom, 84)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .animation(.snappy(duration: 0.3), value: session.phase)
         .notice($session.notice)
+    }
+}
+
+/// What was just done to a message, and five seconds to take it back. Until they pass, nothing
+/// has left the phone.
+private struct UndoBar: View {
+    let undoable: Undoable
+    @Environment(AppSession.self) private var session
+    @State private var left: CGFloat = 1
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(undoable.label).font(.system(.subheadline, design: .rounded).weight(.semibold))
+            Button("Deshacer") {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { await session.undoLast() }
+            }
+            .font(.system(.subheadline, design: .rounded).weight(.bold))
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(alignment: .bottomLeading) {
+            // The time that is left, running out.
+            GeometryReader { area in
+                Capsule().fill(Color.accentColor.opacity(0.35)).frame(width: area.size.width * left, height: 3)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 5)
+        }
+        .floating(in: Capsule())
+        .id(undoable.id)
+        .onAppear {
+            left = 1
+            withAnimation(.linear(duration: Undoable.seconds)) { left = 0 }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Deshacer") { Task { await session.undoLast() } }
     }
 }
 
