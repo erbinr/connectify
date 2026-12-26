@@ -9,12 +9,13 @@
 import { Hono, type Context } from 'hono'
 import { deliverApns, isDeadDevice, type ApnsKeys, type Notice } from './apns.ts'
 import { CodeError, type Db } from './db.ts'
-import { MAX_AVATAR_BYTES, MAX_BLOB_BYTES, SESSION_TTL_SECONDS, type AppEnv } from './env.ts'
+import { MAX_AVATAR_BYTES, MAX_BLOB_BYTES, SESSION_TTL_SECONDS, SUSPENDED_TTL_SECONDS, type AppEnv } from './env.ts'
 import { HttpError, ruleError } from './errors.ts'
 import { stripJpegMetadata } from './jpeg.ts'
 import { byAccount, type Addressed, type Live } from './live.ts'
 import { appleRefreshToken, appleRevoke, seal, unseal, verifyApple, verifyGoogle, type AppleKeys, type Identity } from './oauth.ts'
 import { credentialId, newChallenge, verifyAssertion, verifyRegistration } from './passkey.ts'
+import { identityPrints, networkPrint } from './prints.ts'
 import { landingPage, privacyPage, supportPage, termsPage } from './pages.ts'
 import type { Storage } from './storage.ts'
 import { iceServers } from './turn.ts'
@@ -78,6 +79,21 @@ async function jsonBody(c: Ctx): Promise<Record<string, unknown>> {
   const body = await c.req.json().catch(() => null)
   if (typeof body !== 'object' || body === null || Array.isArray(body)) bad()
   return body as Record<string, unknown>
+}
+
+/** The body as bytes, up to the size of a file. */
+async function blob(c: Ctx): Promise<Uint8Array> {
+  const declared = Number(c.req.header('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_BLOB_BYTES) throw new HttpError(413, 'El archivo es demasiado grande.', { code: 'too_large' })
+  const bytes = new Uint8Array(await c.req.arrayBuffer())
+  if (bytes.length === 0) bad()
+  if (bytes.length > MAX_BLOB_BYTES) throw new HttpError(413, 'El archivo es demasiado grande.', { code: 'too_large' })
+  return bytes
+}
+
+/** An MP4 container says so right after the size of its first box. */
+function isMp4(bytes: Uint8Array): boolean {
+  return bytes.length > 12 && Buffer.from(bytes.subarray(4, 8)).toString('latin1') === 'ftyp'
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -203,9 +219,24 @@ export function createApp(resolve: (c: Context) => Deps | null) {
     })
   })
 
+  /** The caller's network, as a print that changes every day. Null on a laptop, where Cloudflare does not say. */
+  async function network(c: Ctx): Promise<string | null> {
+    const address = c.req.header('cf-connecting-ip')
+    return address ? networkPrint(c.get('deps').env, address) : null
+  }
+
+  /** A suspended account gets no way in, only a short session to delete itself (see cx_sign_in). */
+  function signedIn(c: Ctx, token: string, result: Result) {
+    if (result.suspended === true) {
+      const refusal = ruleError('suspended', 'auth')
+      return c.json({ error: refusal.message, code: refusal.code, token, expiresIn: SUSPENDED_TTL_SECONDS }, 403)
+    }
+    return c.json({ token, expiresIn: SESSION_TTL_SECONDS, user: result.user, isNew: result.isNew })
+  }
+
   async function openSession(c: Ctx, identity: Identity, device: string | null, appleRefresh: string | null) {
     const token = newToken()
-    const result = await call(c, 'cx_sign_in', {
+    const result = await call(c, 'cx_enter', {
       p_provider: identity.provider,
       p_subject: identity.subject,
       p_email: identity.email,
@@ -213,8 +244,10 @@ export function createApp(resolve: (c: Context) => Deps | null) {
       p_device: device ?? '',
       p_ttl_s: SESSION_TTL_SECONDS,
       p_apple_refresh: appleRefresh,
+      p_prints: await identityPrints(c.get('deps').env, [identity]),
+      p_from: await network(c),
     })
-    return c.json({ token, expiresIn: SESSION_TTL_SECONDS, user: result.user, isNew: result.isNew })
+    return signedIn(c, token, result)
   }
 
   v1.post('/auth/apple', async (c) => {
@@ -258,6 +291,8 @@ export function createApp(resolve: (c: Context) => Deps | null) {
     const rpId = passkeyDomain(c)
     const body = await jsonBody(c)
     if (body.kind !== 'register' && body.kind !== 'login') bad()
+    const from = await network(c)
+    if (from) await call(c, 'cx_challenge_gate', { p_from: from })
     const challenge = newChallenge()
     await call(c, 'cx_passkey_challenge', { p_sid: null, p_kind: body.kind, p_challenge: challenge })
     // A new account has no name yet: the phone shows this one next to the passkey.
@@ -270,11 +305,12 @@ export function createApp(resolve: (c: Context) => Deps | null) {
     const challenge = text(body.challenge, 64)
     const passkey = await verifyRegistration({ clientDataJSON: body.clientDataJSON, attestationObject: body.attestationObject }, challenge, rpId)
     const token = newToken()
-    const result = await call(c, 'cx_passkey_register', {
-      p_sid: null, p_challenge: challenge, p_credential_id: passkey.credentialId, p_public_key: passkey.publicKey, p_sign_count: passkey.signCount,
+    const result = await call(c, 'cx_passkey_enter', {
+      p_challenge: challenge, p_credential_id: passkey.credentialId, p_public_key: passkey.publicKey, p_sign_count: passkey.signCount,
       p_token_hash: await sha256Hex(token), p_device: optionalText(body.device, 80) ?? '', p_ttl_s: SESSION_TTL_SECONDS,
+      p_prints: await identityPrints(c.get('deps').env, [{ provider: 'passkey', subject: passkey.credentialId, email: null }]), p_from: await network(c),
     })
-    return c.json({ token, expiresIn: SESSION_TTL_SECONDS, user: result.user, isNew: result.isNew })
+    return signedIn(c, token, result)
   })
 
   v1.post('/auth/passkey/login', async (c) => {
@@ -290,7 +326,7 @@ export function createApp(resolve: (c: Context) => Deps | null) {
       p_challenge: challenge, p_credential_id: id, p_sign_count: signCount,
       p_token_hash: await sha256Hex(token), p_device: optionalText(body.device, 80) ?? '', p_ttl_s: SESSION_TTL_SECONDS,
     })
-    return c.json({ token, expiresIn: SESSION_TTL_SECONDS, user: result.user, isNew: result.isNew })
+    return signedIn(c, token, result)
   })
 
   // Only on a laptop and in tests: there is no Apple or Google there.
@@ -299,7 +335,7 @@ export function createApp(resolve: (c: Context) => Deps | null) {
     const body = await jsonBody(c)
     const subject = text(body.subject, 100)
     if (subject.length === 0) bad()
-    return openSession(c, { provider: 'google', subject: `dev:${subject}`, email: null }, optionalText(body.device, 80), null)
+    return openSession(c, { provider: 'google', subject: `dev:${subject}`, email: optionalText(body.email, 254) }, optionalText(body.device, 80), null)
   })
 
   v1.use('*', async (c, next) => {
@@ -403,9 +439,11 @@ export function createApp(resolve: (c: Context) => Deps | null) {
 
   v1.delete('/me', async (c) => {
     const deps = c.get('deps')
-    const me = await authed(c, 'cx_me', { p_ttl_s: SESSION_TTL_SECONDS })
-    const result = await authed(c, 'cx_delete_account')
-    const userId = (me.user as { id: string }).id
+    // The prints are only kept if the account was reported or suspended (cx_close_account).
+    const mine = await authed(c, 'cx_close_prepare')
+    const identities = mine.identities as Array<{ provider: string; subject: string; email: string | null }>
+    const result = await authed(c, 'cx_close_account', { p_prints: await identityPrints(deps.env, identities), p_identities: identities.length })
+    const userId = mine.userId as string
     deps.defer(deps.live.forget(userId).catch((error) => logError(deps, 'account.delete.live', error)))
     // Apple asks that deleting the account also revokes its grant.
     const keys = appleKeys(deps.env)
@@ -485,6 +523,23 @@ export function createApp(resolve: (c: Context) => Deps | null) {
         p_snapshot: snapshot,
       }),
     )
+  })
+
+  // A photo or voice note of a reported message, opened by the reporter's phone and sent because they agreed to.
+  v1.post('/reports/:id/media', async (c) => {
+    const deps = c.get('deps')
+    const reportId = uuid(c.req.param('id'))
+    const bytes = await blob(c)
+    const type = c.req.header('content-type')
+    // Checked by what the bytes are: moderation opens these files.
+    const clean = type === 'image/jpeg' ? stripJpegMetadata(bytes) : type === 'audio/mp4' && isMp4(bytes) ? bytes : null
+    if (!clean) throw ruleError('invalid_media', 'report.media')
+    const id = crypto.randomUUID()
+    const path = `reports/${reportId}/${id}.${type === 'image/jpeg' ? 'jpg' : 'm4a'}`
+    // Noted first: if storing it fails halfway, the daily clean-up still knows of it.
+    await authed(c, 'cx_report_attach', { p_report_id: reportId, p_id: id, p_path: path, p_type: type, p_size: clean.length })
+    await deps.storage.put(path, clean, type as string)
+    return c.json({ ok: true })
   })
 
   // -------------------------------------------------------------------------
@@ -740,11 +795,7 @@ export function createApp(resolve: (c: Context) => Deps | null) {
 
   v1.post('/media', async (c) => {
     const deps = c.get('deps')
-    const declared = Number(c.req.header('content-length'))
-    if (Number.isFinite(declared) && declared > MAX_BLOB_BYTES) throw new HttpError(413, 'El archivo es demasiado grande.', { code: 'too_large' })
-    const bytes = new Uint8Array(await c.req.arrayBuffer())
-    if (bytes.length === 0) bad()
-    if (bytes.length > MAX_BLOB_BYTES) throw new HttpError(413, 'El archivo es demasiado grande.', { code: 'too_large' })
+    const bytes = await blob(c)
     const me = await authed(c, 'cx_me', { p_ttl_s: SESSION_TTL_SECONDS })
     const id = crypto.randomUUID()
     const path = `blobs/${(me.user as { id: string }).id}/${id}`

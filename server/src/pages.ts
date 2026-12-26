@@ -6,7 +6,7 @@
  * or who can see it, this text changes in the same pull request.
  */
 
-const UPDATED = '25 de diciembre de 2026'
+const UPDATED = '26 de diciembre de 2026'
 
 function escape(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
@@ -73,7 +73,7 @@ export function privacyPage(email: string | undefined): string {
 <h2>Lo esencial</h2>
 <ul>
 <li>Tus mensajes, fotos y notas de voz se cifran en tu teléfono antes de salir. Nuestros servidores solo guardan datos cifrados y no pueden leerlos. Nadie del equipo puede ver tus chats.</li>
-<li>No guardamos tu ubicación, ni tu dirección IP, ni los datos que la cámara añade a las fotos.</li>
+<li>No guardamos tu ubicación, ni tu dirección IP (solo una huella temporal al crear cuentas, explicada más abajo), ni los datos que la cámara añade a las fotos.</li>
 <li>No hay publicidad, ni herramientas de análisis de terceros, ni se venden o ceden datos.</li>
 <li>Puedes borrar tu cuenta y todo lo que contiene desde la app, en cualquier momento.</li>
 </ul>
@@ -99,7 +99,7 @@ export function privacyPage(email: string | undefined): string {
 <h2>Qué no guardamos</h2>
 <ul>
 <li>Tu ubicación.</li>
-<li>Tu dirección IP. Nuestros proveedores de infraestructura la procesan para entregar cada petición, como en cualquier servicio de internet, pero no la registramos.</li>
+<li>Tu dirección IP. Nuestros proveedores de infraestructura la procesan para entregar cada petición, como en cualquier servicio de internet, pero no la guardamos. Para frenar la creación masiva de cuentas contamos cuántas se crean desde cada conexión con una huella: un código calculado con una clave secreta, del que no se puede sacar la dirección. Cambia cada día y se borra en dos días como mucho.</li>
 <li>Los datos EXIF de tus fotos. La app los quita antes de enviar, y el servidor los vuelve a quitar de la foto de perfil.</li>
 <li>Fotos que hiciste pero no enviaste.</li>
 <li>El contenido de tus llamadas.</li>
@@ -113,8 +113,10 @@ export function privacyPage(email: string | undefined): string {
 <p>Si activas la transcripción de notas de voz en un chat, el audio se pasa a texto en tu propio teléfono. No se envía a ningún servidor, tampoco a los de Apple.</p>
 
 <h2>Denuncias y moderación</h2>
-<p>Puedes denunciar a una persona, un mensaje o un grupo, y bloquear a cualquiera. Cuando denuncias un mensaje, tu teléfono nos envía una copia descifrada de ese mensaje junto con el motivo. Es el único contenido de un chat que el equipo de moderación llega a ver, y solo porque tú lo envías.</p>
+<p>Puedes denunciar a una persona, un mensaje o un grupo, y bloquear a cualquiera. Cuando denuncias un mensaje, la app te pregunta si quieres compartirlo con nosotros. Si aceptas, tu teléfono nos envía una copia sin cifrar de ese mensaje, con sus fotos o su nota de voz, y solo la usamos para analizar la denuncia. Si no aceptas, la denuncia llega sin el contenido. Es lo único de un chat que el equipo de moderación llega a ver.</p>
+<p>Si el motivo es que hay un menor en riesgo, no aceptamos fotos ni audios: solo el texto y el motivo.</p>
 <p>Para atender una denuncia, el equipo ve el perfil de la persona denunciada (usuario, nombre, descripción y foto) y puede suspender o eliminar su cuenta. Revisamos las denuncias en un plazo de 24 horas.</p>
+<p>Una cuenta suspendida no puede usar la app, pero sí borrarse desde ella. Mientras exista, no se puede crear otra con el mismo correo.</p>
 <p>El usuario, el nombre, la descripción y el nombre de los grupos pasan por un filtro automático de palabras no permitidas. Los mensajes y las fotos de los chats no se filtran: van cifrados.</p>
 
 <h2>Para qué usamos los datos</h2>
@@ -137,11 +139,14 @@ export function privacyPage(email: string | undefined): string {
 <li>Los archivos subidos que no llegan a enviarse se borran al día siguiente.</li>
 <li>Las sesiones caducan a los 90 días sin uso.</li>
 <li>Los registros de errores técnicos se borran a los 30 días.</li>
+<li>El contenido que alguien comparte al denunciar, y la copia del perfil denunciado, se borran como mucho un día después de cumplirse 30 días desde que resolvemos la denuncia.</li>
+<li>La huella de una cuenta denunciada que se borró: 30 días si nadie llega a confirmar la denuncia, 12 meses si se confirma o si la cuenta estaba suspendida.</li>
 </ul>
 
 <h2>Cómo borrar tu cuenta y tus datos</h2>
 <p>En la app: Ajustes, Cuenta, Eliminar cuenta. Se borran en el momento tu perfil, tus mensajes, tus fotos, tus notas de voz, tus contactos y tus sesiones, y se revoca el acceso con Apple. No se puede deshacer.</p>
-<p>Las denuncias que otras personas hayan hecho sobre ti se conservan sin tu cuenta, con el contenido denunciado, para evitar abusos. Las denuncias que hiciste tú se conservan sin tu nombre.</p>
+<p>Las denuncias que otras personas hayan hecho sobre ti se conservan sin tu cuenta, para evitar abusos: el motivo, lo que escribió quien denunció y la decisión. El contenido denunciado se borra en el plazo indicado arriba. Las denuncias que hiciste tú se conservan sin tu nombre.</p>
+<p>Si al borrar tu cuenta tenía denuncias sin revisar o confirmadas en los últimos 12 meses, o estaba suspendida, guardamos una huella de tu correo y de tu forma de entrar para que no sirvan para crear otra cuenta. No guardamos el correo ni el identificador: la huella es un código calculado con una clave secreta, que solo permite reconocerlos si se vuelven a usar. Si descartamos la denuncia, se borra. Lo hacemos por nuestro interés legítimo en proteger a las demás personas. Si crees que es un error, escribe a ${contact(email)} y una persona lo revisará.</p>
 <p>Si creaste la clave de un grupo, queda guardada la clave pública con la que se selló, sin tu cuenta ni tu nombre, para que los demás miembros puedan seguir leyendo sus propios mensajes.</p>
 <p>Si no puedes entrar en la app, escribe a ${contact(email)} y la borramos nosotros.</p>
 
@@ -183,7 +188,7 @@ export function termsPage(email: string | undefined): string {
 
 <h2>Denunciar y bloquear</h2>
 <p>Puedes bloquear a cualquier persona desde su perfil: deja de poder escribirte, llamarte y enviarte solicitudes. Puedes denunciar a una persona, un mensaje o un grupo manteniendo pulsado el mensaje o desde el perfil.</p>
-<p>Revisamos cada denuncia en un plazo de 24 horas. Si se confirma, retiramos el contenido y suspendemos o eliminamos la cuenta responsable.</p>
+<p>Revisamos cada denuncia en un plazo de 24 horas. Si se confirma, retiramos el contenido y suspendemos o eliminamos la cuenta responsable. En ese caso no podrá volver a registrarse durante 12 meses con el mismo correo o la misma forma de entrar, aunque borre la cuenta. Si crees que nos equivocamos, escribe a ${contact(email)}.</p>
 
 <h2>Tu contenido</h2>
 <p>Lo que envías es tuyo y tú respondes de ello. Va cifrado y no podemos leerlo; solo vemos lo que alguien nos envía al denunciarlo.</p>

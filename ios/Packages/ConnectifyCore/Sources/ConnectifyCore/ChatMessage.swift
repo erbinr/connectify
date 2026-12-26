@@ -68,6 +68,15 @@ public struct ChatMessage: Sendable, Equatable, Identifiable {
         }
     }
 
+    /// Its photos or its voice note.
+    public var files: [Payload.Media] {
+        switch body {
+        case .photos(let items, _): items
+        case .voice(let item): [item]
+        default: []
+        }
+    }
+
     public var isGone: Bool {
         switch body {
         case .unsent, .expired: true
