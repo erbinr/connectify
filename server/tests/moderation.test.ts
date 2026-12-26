@@ -130,6 +130,18 @@ describe('cuentas suspendidas', () => {
     expect((await signIn('sa_b')).code).toBe('signup_blocked')
   })
 
+  it('descartar otra denuncia no levanta el veto de una suspensión antigua', async () => {
+    const a = await world.person('sc_a')
+    const b = await world.person('sc_b')
+    const old = await report(a, b)
+    await resolve(old, 'actioned', true)
+    await world.db.pg.query("update public.reports set resolved_at = now() - interval '2 years' where id = $1", [old])
+    const other = await report(a, b, 'spam')
+    await remove(b)
+    await resolve(other, 'dismissed')
+    expect((await signIn('sc_b')).code).toBe('signup_blocked')
+  })
+
   it('suspender sin confirmar la denuncia no se puede', async () => {
     const a = await world.person('sb_a')
     const b = await world.person('sb_b')

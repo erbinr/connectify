@@ -207,7 +207,7 @@ begin
     insert into public.account_mark_prints (mark_id, print) select v_mark, x from unnest(p_prints) x on conflict do nothing;
     insert into public.account_mark_reports (mark_id, report_id)
     select v_mark, r.id from public.reports r
-    where r.target_user_id = v_me.id and (r.status = 'open' or (r.status = 'actioned' and r.resolved_at > now() - interval '12 months'));
+    where r.target_user_id = v_me.id and (r.status = 'open' or (r.status = 'actioned' and (v_suspended or r.resolved_at > now() - interval '12 months')));
   end if;
   -- cx_delete_account only takes active accounts. Nobody else sees this: the row is gone before the commit.
   if v_suspended then update public.profiles set status = 'active' where id = v_me.id; end if;
