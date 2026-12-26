@@ -504,7 +504,9 @@ final class AppSession {
                         if await files.has(item.id) { continue }
                         do {
                             await files.write(try await messenger.download(item), as: item.id)
-                        } catch let error as APIError where error.status != 0 || error.code == "no_key" {
+                            // Not written (a full disk): the server keeps it until it is.
+                            if !(await files.has(item.id)) { return false }
+                        } catch let error as APIError where error.status == 404 || error.status == 403 || error.code == "no_key" {
                             // It is not on the server any more, or does not open: waiting changes nothing.
                             continue
                         } catch {

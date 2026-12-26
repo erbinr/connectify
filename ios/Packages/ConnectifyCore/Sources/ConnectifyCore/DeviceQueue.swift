@@ -117,6 +117,7 @@ public actor DeviceQueue {
         }
         guard let conversation else { return (.init(), true) }
         let applied = await apply(item, in: conversation, now: nil)
+        if applied.failed { return (.init(), false) }
         // The server deletes the files once every device confirms: they have to be on the phone first.
         if item.kind == .message, let id = item.message?.id, let saved = await store.message(id), !saved.isGone, !saved.mediaIds.isEmpty {
             let open = await messenger.open(saved, in: conversation)
@@ -132,6 +133,8 @@ public actor DeviceQueue {
         var before: [SealedMessage] = []
         /// False when the item was not acted on: not valid, or about nothing this phone has.
         var took = false
+        /// The disk did not take it. The item stays in the queue and comes again.
+        var failed = false
     }
 
     private func isRead(_ message: SealedMessage, in conversation: Conversation) -> Bool {
@@ -151,6 +154,13 @@ public actor DeviceQueue {
               conversation.member(item.senderId) != nil else { return result }
         await store.keepOnDevices(conversation.id)
 
+        /// Nothing changed and nothing may be confirmed.
+        func failure() -> Applied {
+            var failed = Applied()
+            failed.failed = true
+            return failed
+        }
+
         func target() async -> SealedMessage? {
             guard let id = item.messageId, let message = await store.message(id), message.conversationId == conversation.id else { return nil }
             return message
@@ -165,9 +175,12 @@ public actor DeviceQueue {
             message.reactions = []
             message.unsentAt = nil
             message.expiredAt = nil
-            if await store.add(message) {
+            switch await store.add(message) {
+            case .saved:
                 result.changes.messages = [message]
                 result.took = true
+            case .skipped: break
+            case .failed: result.failed = true
             }
 
         case .edit:
@@ -184,7 +197,7 @@ public actor DeviceQueue {
             guard case .text = await messenger.open(plain, in: conversation).body else { return result }
             result.before = [message]
             message.edit = SealedEdit(clientId: clientId, ciphertext: ciphertext, keyVersions: item.keyVersions, at: item.at)
-            await store.put([message])
+            guard await store.put([message]) else { return failure() }
             result.changes.messages = [message]
             result.took = true
 
@@ -194,7 +207,7 @@ public actor DeviceQueue {
                   payload.kind == .delete, payload.target == id else { return result }
             guard var message = await store.message(id) else {
                 // Not here yet, or never was. If it is on its way from the same person, it stays away.
-                await store.bury(ids: [id], by: item.senderId, at: item.at)
+                guard await store.bury(ids: [id], by: item.senderId, at: item.at) else { return failure() }
                 return result
             }
             guard message.conversationId == conversation.id, message.senderId == item.senderId, message.unsentAt == nil else { return result }
@@ -207,10 +220,10 @@ public actor DeviceQueue {
                 message.edit = nil
                 message.reactions = []
                 message.mediaIds = []
-                await store.put([message])
+                guard await store.put([message]) else { return failure() }
                 result.changes.messages = [message]
             } else {
-                await store.bury(ids: [id], by: item.senderId, at: item.at)
+                guard await store.bury(ids: [id], by: item.senderId, at: item.at) else { return failure() }
                 result.changes.removed = [id]
             }
             result.took = true
@@ -223,7 +236,7 @@ public actor DeviceQueue {
             if let ciphertext = item.ciphertext {
                 message.reactions.append(SealedReaction(userId: item.senderId, ciphertext: ciphertext, createdAt: item.at))
             }
-            await store.put([message])
+            guard await store.put([message]) else { return failure() }
             result.changes.messages = [message]
             result.took = true
 
@@ -241,7 +254,7 @@ public actor DeviceQueue {
                 }
                 gone.append(id)
             }
-            await store.bury(ids: gone, by: "", at: item.at)
+            guard await store.bury(ids: gone, by: "", at: item.at) else { return failure() }
             result.took = true
 
         case .clear:
@@ -263,7 +276,7 @@ public actor DeviceQueue {
             message.edit = nil
             message.reactions = []
             message.mediaIds = []
-            await store.put([message])
+            guard await store.put([message]) else { return failure() }
             result.changes.messages = [message]
             result.took = true
         }
@@ -289,6 +302,7 @@ public actor DeviceQueue {
         )
         guard now else { return (action, .init()) }
         let applied = await apply(action.item, in: conversation, now: action.at)
+        if applied.failed { throw refused("No se pudo guardar en este teléfono. Revisa el espacio libre.") }
         guard applied.took else { throw refused("Ya no se puede hacer eso con este mensaje.") }
         mine.insert(clientId)
         action.before = applied.before

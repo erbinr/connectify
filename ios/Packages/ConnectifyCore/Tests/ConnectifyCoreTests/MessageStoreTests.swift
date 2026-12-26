@@ -137,12 +137,12 @@ final class MessageStoreTests: XCTestCase {
         let store = store()
         var first = message(1)
         let added = await store.add(first)
-        XCTAssertTrue(added)
+        XCTAssertEqual(added, .saved)
         let only = await store.isDeviceOnly("chat-a")
         XCTAssertTrue(only)
         first.ciphertext = "other"
         let again = await store.add(first)
-        XCTAssertFalse(again)
+        XCTAssertEqual(again, .skipped)
         let kept = await store.message(first.id)
         XCTAssertEqual(kept?.ciphertext, "AAAA1")
     }
@@ -154,19 +154,19 @@ final class MessageStoreTests: XCTestCase {
         // Deleted by its author: a late copy from the same person stays out; one from somebody else does not.
         await store.bury(ids: ["m-chat-a-1"], by: "ana")
         var back = await store.add(message(1))
-        XCTAssertFalse(back)
+        XCTAssertEqual(back, .skipped)
         let buried = await store.isBuried("m-chat-a-1", sender: "beto")
         XCTAssertFalse(buried)
         // Deleted for me: whoever sent it.
         await store.bury(ids: ["m-chat-a-2"], by: "")
         back = await store.add(message(2))
-        XCTAssertFalse(back)
+        XCTAssertEqual(back, .skipped)
         // Undone: it is back, exactly as it was.
         await store.restore([message(2)])
         let restored = await store.message("m-chat-a-2")
         XCTAssertEqual(restored, message(2))
         back = await store.add(message(2))
-        XCTAssertFalse(back, "already here")
+        XCTAssertEqual(back, .skipped, "already here")
     }
 
     func testAnEmptiedChatKeepsOutWhatIsOlder() async {
@@ -177,9 +177,9 @@ final class MessageStoreTests: XCTestCase {
         let left = await store.page(in: "chat-a")
         XCTAssertEqual(left.map(\.seq), [4])
         let late = await store.add(message(2, at: 2))
-        XCTAssertFalse(late)
+        XCTAssertEqual(late, .skipped)
         let new = await store.add(message(5, at: 5))
-        XCTAssertTrue(new)
+        XCTAssertEqual(new, .saved)
     }
 
     func testNothingTheServerSaysTouchesADeviceOnlyChat() async {

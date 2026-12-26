@@ -131,17 +131,22 @@ public actor MessageStore {
 
     // MARK: Messages
 
-    /// Saves messages, replacing the copy of any that was already here.
-    public func put(_ messages: [SealedMessage]) {
-        guard !messages.isEmpty else { return }
+    /// Saves messages, replacing the copy of any that was already here. False if any could not be
+    /// written (a full disk): whoever brought them must not take them for saved.
+    @discardableResult
+    public func put(_ messages: [SealedMessage]) -> Bool {
+        guard !messages.isEmpty else { return true }
+        var saved = true
         transaction {
-            for message in messages { write(message) }
+            for message in messages where !write(message) { saved = false }
         }
+        return saved
     }
 
-    private func write(_ message: SealedMessage) {
+    @discardableResult
+    private func write(_ message: SealedMessage) -> Bool {
         guard let plain = try? JSONCoding.encoder.encode(message),
-              let body = E2E.seal(plain, key: key, aad: message.id) else { return }
+              let body = E2E.seal(plain, key: key, aad: message.id) else { return false }
         // The same seq under another id cannot be: the server gives each message its own.
         run("delete from messages where conversation = ?1 and seq = ?2 and id <> ?3", [.text(message.conversationId), .int(message.seq), .text(message.id)])
         run("""
@@ -152,6 +157,16 @@ public actor MessageStore {
                 .text(message.id), .text(message.conversationId), .int(message.seq), .real(message.createdAt.timeIntervalSince1970), .blob(body),
                 .text(message.senderId ?? ""), .int(message.isGone ? 1 : 0),
             ])
+        return sqlite3_changes(db) > 0 && number("select count(*) from messages where id = ?1", [.text(message.id)]) == 1
+    }
+
+    public enum Added: Sendable, Equatable {
+        /// Written now.
+        case saved
+        /// Left out on purpose: already here, deleted here, or from before the chat was emptied.
+        case skipped
+        /// It should be here and is not: the disk did not take it.
+        case failed
     }
 
     public func isDeviceOnly(_ conversationId: String) -> Bool { deviceOnly.contains(conversationId) }
@@ -186,15 +201,16 @@ public actor MessageStore {
 
     /// Saves a message that just arrived for a 1 to 1 chat, unless this phone already has it (its
     /// copy may carry an edit or reactions the arriving one does not), it was deleted here, or the
-    /// chat was emptied after it. Answers whether it was saved.
+    /// chat was emptied after it.
     @discardableResult
-    public func add(_ message: SealedMessage) -> Bool {
-        if number("select count(*) from messages where id = ?1", [.text(message.id)]) != 0 { return false }
-        if isBuried(message.id, sender: message.senderId ?? "") { return false }
-        if let cleared = clearedAt(message.conversationId), message.createdAt.timeIntervalSince1970 <= cleared.timeIntervalSince1970 + Self.slack { return false }
+    public func add(_ message: SealedMessage) -> Added {
+        if number("select count(*) from messages where id = ?1", [.text(message.id)]) != 0 { return .skipped }
+        if isBuried(message.id, sender: message.senderId ?? "") { return .skipped }
+        if let cleared = clearedAt(message.conversationId), message.createdAt.timeIntervalSince1970 <= cleared.timeIntervalSince1970 + Self.slack { return .skipped }
         keepOnDevices(message.conversationId)
-        transaction { write(message) }
-        return true
+        var saved = false
+        transaction { saved = write(message) }
+        return saved ? .saved : .failed
     }
 
     /// Dates lose their microseconds when written down: two that differ by less count as equal.
@@ -256,14 +272,18 @@ public actor MessageStore {
     /// Removes messages of a 1 to 1 chat for good: a copy still on its way will not bring them back.
     /// `by` is whoever deleted them, and only a message of that person stays away ("" for any sender:
     /// this account deleted it for itself).
-    public func bury(ids: [String], by: String, at date: Date = Date()) {
-        guard !ids.isEmpty else { return }
+    @discardableResult
+    public func bury(ids: [String], by: String, at date: Date = Date()) -> Bool {
+        guard !ids.isEmpty else { return true }
+        var done = true
         transaction {
             for id in ids {
                 run("delete from messages where id = ?1", [.text(id)])
                 run("insert into buried (id, by, at) values (?1, ?2, ?3) on conflict (id) do update set by = excluded.by, at = excluded.at", [.text(id), .text(by), .real(date.timeIntervalSince1970)])
+                if sqlite3_changes(db) == 0 || number("select count(*) from messages where id = ?1", [.text(id)]) != 0 { done = false }
             }
         }
+        return done
     }
 
     public func isBuried(_ id: String, sender: String) -> Bool {

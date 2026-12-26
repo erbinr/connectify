@@ -51,7 +51,7 @@ El servidor no guarda los mensajes de un chat 1 a 1. Tiene una cola por disposit
 1. Cada dispositivo se da un id al azar, lo guarda en su llavero y se lo dice al servidor (`PUT /v1/device`).
 2. Al enviar, el servidor deja la caja en la cola de cada dispositivo de las dos personas, menos el que envía.
 3. Cada dispositivo pide su cola (`GET /v1/queue`), guarda el mensaje y sus archivos en disco y solo entonces lo confirma (`POST /v1/queue/ack`). El servidor borra esa fila, y el archivo cuando ya nadie lo espera.
-4. Lo que no se confirma caduca a los 30 días. Un dispositivo que no aparece en 30 días se borra con su cola.
+4. Lo que no se confirma caduca a los 30 días. Un dispositivo que no aparece en 30 días deja de recibir cosas nuevas y se borra cuando ya no le espera nada; si vuelve, recoge lo que aún no había caducado. Si ningún dispositivo de la persona ha aparecido en ese tiempo, lo nuevo espera al primero que lo haga.
 
 Del mensaje, al servidor le queda 30 días una línea sin contenido (autor, chat, fecha) para no entregar dos veces el mismo envío y para rechazar una edición o un borrado que no venga del autor o llegue pasados los 15 minutos de edición.
 
@@ -113,7 +113,7 @@ El servidor no puede leer un mensaje denunciado. El teléfono de quien denuncia 
 - En un chat 1 a 1 las dos personas comparten la misma clave, y los mensajes no llevan firma. Que un mensaje, una edición o un borrado es de quien dice lo garantizan dos cosas juntas: el servidor, que solo acepta lo que envía la sesión de su autor, y el sello, que solo pueden hacer las dos personas del chat. Un servidor comprometido no puede fabricar nada; tendría que ponerse de acuerdo con la otra persona del chat.
 - Abrir una foto que caduca no va sellado: un servidor comprometido podría hacer que desapareciera antes de tiempo, nada más.
 - La fecha de una edición la pone el servidor. Si mintiera, podría hacer pasar una edición hecha por su autor fuera de los 15 minutos.
-- Un servidor comprometido puede no entregar o retrasar mensajes, como en cualquier servicio de mensajería.
+- Un servidor comprometido puede no entregar o retrasar mensajes, como en cualquier servicio de mensajería, y volver a entregar una edición anterior del mismo autor para deshacer una posterior.
 - La base local no tiene copia de seguridad todavía. Perder o cambiar el teléfono es perder los chats 1 a 1.
 - La clave pública de cada persona la entrega el servidor. La app avisa cuando la clave de un contacto cambia, aunque el servidor no suba el número de versión, pero no hay todavía una pantalla para comparar claves en persona.
 - Si se pierde la clave privada (teléfono nuevo sin llavero de iCloud), el historial anterior no se puede recuperar.

@@ -96,6 +96,11 @@ declare
   v_me public.profiles := public.cx_auth(p_sid, false);
 begin
   if p_device is null then perform public.cx_fail('invalid_request'); end if;
+  -- A new device pushes the oldest one out once there are ten: not something to do many times a day.
+  if not exists (select 1 from public.devices where user_id = v_me.id and id = p_device)
+     and public.cx_rate_hit('device:' || v_me.id, 86400) > 20 then
+    perform public.cx_fail('rate_limited');
+  end if;
   insert into public.devices (user_id, id, name) values (v_me.id, p_device, nullif(left(trim(coalesce(p_name, '')), 80), ''))
   on conflict (user_id, id) do update set last_seen_at = now(), name = coalesce(excluded.name, public.devices.name);
   update public.sessions set device_id = p_device where token_hash = p_sid;
@@ -132,6 +137,9 @@ language sql immutable as $$
 $$;
 
 -- Leaves an item for every device of p_to except the one that sent it. Answers the item.
+-- A device unseen for 30 days gets nothing new: its files would wait on the server for a phone
+-- that may never come back. If none of a person's devices has been seen in that time, the item
+-- waits with no device, for the first one that shows up.
 create function public.cx_enqueue(
   p_to uuid[], p_item uuid, p_kind text, p_conversation uuid, p_message uuid, p_sender uuid, p_skip_device uuid, p_body jsonb, p_media uuid[] default '{}'
 ) returns jsonb
@@ -142,7 +150,7 @@ begin
   insert into public.queue (user_id, device_id, item_id, conversation_id, kind, message_id, sender_id, body, media_ids)
   select u.id, d.id, p_item, p_conversation, p_kind, p_message, p_sender, v_item, coalesce(p_media, '{}')
   from unnest(p_to) as u(id)
-  left join public.devices d on d.user_id = u.id
+  left join public.devices d on d.user_id = u.id and (d.last_seen_at > now() - interval '30 days' or d.id = p_skip_device)
   where not (u.id = p_sender and d.id is not distinct from p_skip_device)
   on conflict (user_id, device_id, item_id) do nothing;
   return v_item;
@@ -538,8 +546,8 @@ begin
   return jsonb_build_object('path', v_media.storage_path, 'kind', v_media.kind, 'size', v_media.byte_size);
 end $$;
 
--- Once a day. What nobody collected in 30 days goes, with the devices unseen for that long and
--- the notes of what was sent. A file stays only while a group message or a queue needs it.
+-- Once a day. What nobody collected in 30 days goes, with the devices unseen for that long that
+-- have nothing left waiting, and the notes of what was sent. A file stays only while a group message or a queue needs it.
 create or replace function public.cx_purge() returns jsonb
 language plpgsql as $$
 declare
@@ -549,7 +557,10 @@ begin
   delete from public.rate_limits where window_start < now() - interval '15 days';
   delete from public.error_logs where created_at < now() - interval '30 days';
   delete from public.queue where expires_at < now();
-  delete from public.devices where last_seen_at < now() - interval '30 days';
+  -- A device unseen for 30 days goes once nothing waits for it: what it still has pending is not
+  -- lost because its owner was away, it expires item by item.
+  delete from public.devices d where d.last_seen_at < now() - interval '30 days'
+    and not exists (select 1 from public.queue q where q.user_id = d.user_id and q.device_id = d.id);
   delete from public.sent where created_at < now() - interval '30 days';
   with gone as (
     delete from public.media x

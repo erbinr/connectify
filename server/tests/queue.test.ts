@@ -134,6 +134,31 @@ describe('la cola de cada dispositivo', () => {
     expect(await rows('select 1 from public.sent where item_id = $1', [message.id])).toEqual([])
   })
 
+  it('un dispositivo que lleva 30 días sin verse no recibe nada nuevo, pero no pierde lo que ya esperaba', async () => {
+    const a = await world.person('qi_a')
+    const b = await world.person('qi_b')
+    const tablet = await world.anotherDevice(b)
+    const chat = await direct(a, b)
+    const before = await send(a, chat.id)
+    await world.db.pg.query(`update public.devices set last_seen_at = now() - interval '31 days' where user_id = $1 and id = $2`, [b.id, b.deviceId])
+    // Its owner was away, not gone: the daily cleanup leaves the device while something waits for it.
+    await world.db.call<any>('cx_purge', {})
+    expect(await rows('select 1 from public.devices where user_id = $1 and id = $2', [b.id, b.deviceId])).toHaveLength(1)
+
+    const after = await send(a, chat.id)
+    expect((await world.pending(tablet)).map((i) => i.id)).toEqual([before.id, after.id])
+    expect(await rows('select item_id from public.queue where user_id = $1 and device_id = $2', [b.id, b.deviceId])).toEqual([{ item_id: before.id }])
+    // Back: it gets what was waiting, and from then on everything again.
+    expect((await world.pending(b)).map((i) => i.id)).toEqual([before.id])
+
+    // Nobody of that account seen in 30 days: what arrives waits for the first device that shows up.
+    await world.db.pg.query(`update public.devices set last_seen_at = now() - interval '31 days' where user_id = $1`, [b.id])
+    const alone = await send(a, chat.id)
+    expect(await rows('select device_id from public.queue where user_id = $1 and item_id = $2', [b.id, alone.id])).toEqual([{ device_id: null }])
+    await world.api('PUT', '/v1/device', { token: tablet.token, body: { id: tablet.deviceId } })
+    expect((await world.pending(tablet)).map((i) => i.id)).toEqual([before.id, after.id, alone.id])
+  })
+
   it('al eliminar la cuenta, lo suyo que seguía en camino se borra y lo que le esperaba también', async () => {
     const a = await world.person('qg_a')
     const b = await world.person('qg_b')
