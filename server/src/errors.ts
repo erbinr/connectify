@@ -52,6 +52,8 @@ const RULES: Record<string, [status: number, message: string]> = {
   invalid_media: [400, 'El archivo adjunto no es válido.'],
   keys_mismatch: [409, 'El grupo cambió mientras tanto. Inténtalo otra vez.'],
   stale_epoch: [409, 'El grupo cambió mientras tanto. Inténtalo otra vez.'],
+  device_required: [409, 'Actualiza la app para seguir recibiendo mensajes.'],
+  too_late: [409, 'Ya pasó el tiempo para editar este mensaje.'],
   cannot_send: [403, 'Ya no puedes escribir en este chat.'],
   forbidden: [403, 'No tienes permiso para hacer eso.'],
   challenge_expired: [400, 'Tardó demasiado. Vuelve a intentarlo.'],

@@ -5,6 +5,14 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
+/// Something just done to a message that can still be taken back.
+struct Undoable: Equatable, Identifiable {
+    static let seconds = 5.0
+
+    var id: String
+    var label: String
+}
+
 /// The messages of one chat, as far as they have been loaded. Oldest first.
 struct ChatThread {
     var messages: [ChatMessage] = []
@@ -58,10 +66,28 @@ final class AppSession {
 
     let api: APIClient
     let disk: SealedDisk
+    /// Photos and voice notes of the groups, and pictures of people: all of it can be downloaded again.
     let media: SealedDisk
-    /// Every message of every chat, on this phone.
+    /// Photos and voice notes of the 1 to 1 chats. The server deletes its copy once they are here,
+    /// so this is not a cache: nothing in it can be asked for again.
+    let files: SealedDisk
+    /// Every message of every chat, on this phone. Those of the 1 to 1 chats exist nowhere else.
     let store: MessageStore
     private let sync: ChatSync
+    /// What reaches the 1 to 1 chats and what is done in them.
+    private(set) var queue: DeviceQueue?
+    private let secrets: KeychainStore
+    /// The last thing done to a message that can still be taken back.
+    private(set) var undoable: Undoable?
+    /// What was done in 1 to 1 chats and the server has not taken yet. Sealed on disk, so that
+    /// leaving the app does not lose it.
+    @ObservationIgnored private var actions: [DeviceQueue.Action] = []
+    /// The ones still inside their five seconds: client id → the clock that lets them go.
+    @ObservationIgnored private var held: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var sendingActions = false
+    @ObservationIgnored private var deviceRegistered = false
+    /// 1 to 1 chats the server no longer has (the other account is gone) and this phone still does.
+    @ObservationIgnored private var closed: Set<String> = []
     @ObservationIgnored private var backfill: Task<Void, Never>?
     private let identities: IdentityStore
     private(set) var messenger: Messenger?
@@ -87,11 +113,19 @@ final class AppSession {
         api = APIClient(baseURL: AppConfig.apiBase, sessions: SessionStore(secrets: local))
         identities = IdentityStore(secrets: synced)
         let key = SealedDisk.key(in: local)
-        let files = FileManager.default
-        let support = (files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? files.temporaryDirectory).appendingPathComponent("Connectify", isDirectory: true)
-        let caches = (files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory).appendingPathComponent("ConnectifyMedia", isDirectory: true)
+        let manager = FileManager.default
+        let support = (manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? manager.temporaryDirectory).appendingPathComponent("Connectify", isDirectory: true)
+        let caches = (manager.urls(for: .cachesDirectory, in: .userDomainMask).first ?? manager.temporaryDirectory).appendingPathComponent("ConnectifyMedia", isDirectory: true)
+        secrets = local
         disk = SealedDisk(directory: support, key: key)
         media = SealedDisk(directory: caches, key: key)
+        // Not in Caches: iOS empties that folder when it wants, and these exist nowhere else.
+        var kept = support.deletingLastPathComponent().appendingPathComponent("ConnectifyFiles", isDirectory: true)
+        files = SealedDisk(directory: kept, key: key)
+        // Sealed with a key that never leaves this phone: a backup of them would open nowhere.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? kept.setResourceValues(values)
         // In a folder of its own: signing out deletes the other one whole, and this file stays open.
         store = MessageStore(file: support.deletingLastPathComponent().appendingPathComponent("ConnectifyMessages/messages.db"), key: key)
         sync = ChatSync(api: api, store: store)
@@ -158,14 +192,33 @@ final class AppSession {
             return
         }
         if messenger == nil {
+            await claim(for: account.id)
             let memory = await disk.load(Messenger.Memory.self, from: "keys.json") ?? Messenger.Memory()
-            messenger = Messenger(api: api, account: account, identity: identity, memory: memory)
+            let made = Messenger(api: api, account: account, identity: identity, memory: memory)
+            messenger = made
+            queue = DeviceQueue(api: api, store: store, messenger: made, myId: account.id)
         }
         if phase != .ready {
             phase = .ready
             await enter()
         }
     }
+
+    /// Signing out leaves the chats on the phone: the 1 to 1 ones exist nowhere else, and they are
+    /// there again when the same person signs back in. If somebody else signs in, they go first.
+    private func claim(for accountId: String) async {
+        let owner = await store.note(Self.ownerNote)
+        if let owner, owner != accountId {
+            await sync.reset()
+            await files.removeAll()
+            await media.removeAll()
+            await disk.remove("keys.json")
+            await disk.remove("actions.json")
+        }
+        if owner != accountId { await store.setNote(accountId, for: Self.ownerNote) }
+    }
+
+    private static let ownerNote = "owner"
 
     /// The key is made on the phone and saved before the server hears of it, so it cannot be lost on the way.
     func finishOnboarding(username: String, birthDate: Date, displayName: String) async throws {
@@ -202,6 +255,7 @@ final class AppSession {
             }
         }
         messenger = nil
+        queue = nil
         await disk.remove("keys.json")
         await accept(fresh)
         await route()
@@ -222,7 +276,7 @@ final class AppSession {
         }
         await goodbye.value
         limit.cancel()
-        await wipe()
+        await wipe(everything: false)
     }
 
     func deleteAccount() async throws {
@@ -230,7 +284,7 @@ final class AppSession {
         try await api.deleteAccount()
         // A suspended account that has just signed in never got to say who it is.
         if let id { identities.remove(for: id) }
-        await wipe()
+        await wipe(everything: true)
     }
 
     /// Moderation suspended the account. The chats leave the screen but stay on this phone, in case it was a mistake.
@@ -244,15 +298,26 @@ final class AppSession {
 
     private func sessionEnded() {
         guard phase != .signedOut else { return }
-        Task { await wipe() }
+        Task { await wipe(everything: false) }
     }
 
-    /// Leaves nothing of the account on this phone except its private key, which the person may need again.
-    private func wipe() async {
+    /// Takes the account off the screen. With `everything` (the account was deleted) nothing of it
+    /// stays on this phone. Otherwise the messages, their files and the keys that open them stay,
+    /// sealed, for when the same person signs in again: those of the 1 to 1 chats exist nowhere else.
+    private func wipe(everything: Bool) async {
         socketTask?.cancel()
         await socket?.stop()
         socket = nil
+        if !everything { await saveKeys() }
+        for clock in held.values { clock.cancel() }
+        held = [:]
+        undoable = nil
+        actions = []
+        clearing = [:]
+        closed = []
+        deviceRegistered = false
         messenger = nil
+        queue = nil
         account = nil
         contacts = Contacts()
         conversations = []
@@ -271,13 +336,23 @@ final class AppSession {
         clearedUpTo = [:]
         hiding = []
         await storing?.value
-        await sync.reset()
         Pictures.shared.forgetAll()
         connected = false
         offline = false
         activeConversationId = nil
-        await disk.removeAll()
-        await media.removeAll()
+        if everything {
+            await sync.reset()
+            await disk.removeAll()
+            await media.removeAll()
+            await files.removeAll()
+        } else {
+            await sync.pause()
+            let keys = await disk.read("keys.json")
+            let waiting = await disk.read("actions.json")
+            await disk.removeAll()
+            if let keys { await disk.write(keys, as: "keys.json") }
+            if let waiting { await disk.write(waiting, as: "actions.json") }
+        }
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         try? await UNUserNotificationCenter.current().setBadgeCount(0)
         phase = .signedOut
@@ -292,12 +367,15 @@ final class AppSession {
         }
         if let saved = await disk.load(Contacts.self, from: "contacts.json") { contacts = saved }
         pending = await disk.load([PendingMessage].self, from: "outbox.json") ?? []
+        // Whatever is here was done before the app closed: its time to be undone is over.
+        actions = await disk.load([DeviceQueue.Action].self, from: "actions.json") ?? []
         drafts = await disk.load([String: String].self, from: "drafts.json") ?? [:]
         await Transcripts.shared.load(from: disk)
         await openSavedThreads()
         startSocket()
         await refresh()
         await flush()
+        await sendActions()
         // Last and apart: the question can stay unanswered on screen for as long as the person wants.
         Task { await Push.shared.enable(for: self) }
     }
@@ -305,6 +383,7 @@ final class AppSession {
     /// Loads contacts and chats again. Safe to call at any time.
     func refresh() async {
         guard phase == .ready else { return }
+        await registerDevice()
         async let freshContacts = try? api.contacts()
         async let freshChats = try? api.conversations()
         let (people, chats) = await (freshContacts, freshChats)
@@ -316,41 +395,301 @@ final class AppSession {
         guard phase == .ready else { return }
         if let answer = chats {
             // The answer may be from before a chat was emptied: that does not come back.
-            var chats = answer.map(settled).filter { clearedUpTo[$0.id] == nil || $0.isGroup || $0.lastMessage != nil }
-            chats += await unwritten(besides: chats)
+            var chats: [Conversation] = []
+            for chat in answer { chats.append(settled(await withLocalSummary(chat))) }
+            chats = chats.filter { clearedUpTo[$0.id] == nil || $0.isGroup || $0.lastMessage != nil }
+            chats += await unlisted(besides: chats)
             guard phase == .ready else { return }
             conversations = chats
             await messenger?.learn(chats)
             await openPreviews(for: chats)
             await disk.save(chats, as: "chats.json")
             // "It reached my phone", for the second tick on the other side.
-            for chat in chats where chat.unread > 0 && chat.id != activeConversationId {
-                Task { try? await api.mark(chat.id, read: false) }
-            }
+            for chat in chats where chat.unread > 0 && chat.id != activeConversationId { markDelivered(chat) }
         }
         await pullChanges()
+        await drainQueue()
         await noteKeyChanges()
         await saveKeys()
         updateBadge()
         bringHistory()
     }
 
-    /// The server leaves out of its list a 1 to 1 chat nobody has written in. If it is on screen, or its
-    /// first message is on the way out, it stays: without it the screen closes and the message is lost.
-    private func unwritten(besides listed: [Conversation]) async -> [Conversation] {
+    /// The server leaves out of its list a 1 to 1 chat nobody has written in, and knows nothing of
+    /// one whose other account is gone. A chat stays here anyway if it is on screen, if its first
+    /// message is on the way out, or if this phone has messages of it: they exist nowhere else.
+    private func unlisted(besides listed: [Conversation]) async -> [Conversation] {
         let known = Set(listed.map(\.id))
         var kept: [Conversation] = []
-        for chat in conversations where chat.kind == .direct && chat.lastMessage == nil && !known.contains(chat.id) {
-            guard chat.id == activeConversationId || pending.contains(where: { $0.conversationId == chat.id }) else { continue }
-            do {
-                kept.append(settled(try await api.conversation(chat.id)))
-            } catch let error as APIError where error.status == 404 {
+        for chat in conversations where chat.kind == .direct && !known.contains(chat.id) && clearedUpTo[chat.id] == nil {
+            let hasMessages = await store.count(in: chat.id) > 0
+            guard hasMessages || chat.id == activeConversationId || pending.contains(where: { $0.conversationId == chat.id }) else { continue }
+            if closed.contains(chat.id) {
+                kept.append(chat)
                 continue
+            }
+            do {
+                let fresh = try await api.conversation(chat.id)
+                kept.append(settled(await withLocalSummary(fresh)))
+            } catch let error as APIError where error.status == 404 {
+                guard hasMessages else { continue }
+                // Gone from the server. What was said stays to be read; nothing more can be written.
+                closed.insert(chat.id)
+                var left = chat
+                left.canSend = false
+                kept.append(left)
             } catch {
                 kept.append(chat)
             }
         }
         return kept
+    }
+
+    /// The server has neither the last message nor the count of unread of a 1 to 1 chat: this phone does.
+    private func withLocalSummary(_ given: Conversation) async -> Conversation {
+        guard given.kind == .direct, let queue else { return given }
+        await store.keepOnDevices(given.id)
+        var chat = given
+        let summary = await queue.summary(of: chat)
+        chat.lastMessage = summary.last
+        chat.unread = chat.id == activeConversationId && isActive ? 0 : summary.unread
+        // My own "read" may be newer here than what the server had when it answered.
+        if let mine = chat.members.firstIndex(where: { $0.id == me }), let local = conversation(chat.id)?.member(me)?.lastReadAt,
+           local > (chat.members[mine].lastReadAt ?? .distantPast) {
+            chat.members[mine].lastReadAt = local
+            chat.unread = chat.id == activeConversationId && isActive ? 0 : await store.unread(in: chat.id, after: local, mine: me)
+        }
+        return chat
+    }
+
+    /// Works the line under the name and the count of a 1 to 1 chat out again, after something changed in it.
+    private func summarize(_ conversationId: String) async {
+        guard let current = conversation(conversationId), current.kind == .direct else { return }
+        let fresh = await withLocalSummary(current)
+        guard let index = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
+        conversations[index].lastMessage = fresh.lastMessage
+        conversations[index].unread = fresh.unread
+        if let last = fresh.lastMessage { conversations[index].lastMessageAt = max(conversations[index].lastMessageAt ?? .distantPast, last.createdAt) }
+        await openPreviews(for: [conversations[index]])
+    }
+
+    /// "It reached my phone", for the second tick on the other side.
+    private func markDelivered(_ chat: Conversation) {
+        let through = chat.kind == .direct ? chat.lastMessage?.createdAt : nil
+        Task { try? await api.mark(chat.id, read: false, through: through) }
+    }
+
+    /// The server keeps a queue for each device, under an id the device gives itself. Until it has
+    /// heard it in this session, nothing of a 1 to 1 chat comes or goes.
+    private func registerDevice() async {
+        guard !deviceRegistered, api.isSignedIn else { return }
+        // The model ("iPhone"), not the name the person gave the phone.
+        if (try? await api.registerDevice(id: DeviceIdentity.id(in: secrets), name: UIDevice.current.model)) != nil { deviceRegistered = true }
+    }
+
+    // MARK: The 1 to 1 chats, which live on the devices
+
+    /// Brings what waits for this device, saves it with its files and only then tells the server,
+    /// which forgets it. Safe to call at any time.
+    private func drainQueue() async {
+        guard phase == .ready, let queue, let messenger else { return }
+        await registerDevice()
+        await storing?.value
+        let files = files
+        do {
+            let changes = try await queue.drain(
+                lookup: { [weak self] id in await self?.conversation(id) },
+                keep: { message in
+                    for item in message.files {
+                        if await files.has(item.id) { continue }
+                        do {
+                            await files.write(try await messenger.download(item), as: item.id)
+                            // Not written (a full disk): the server keeps it until it is.
+                            if !(await files.has(item.id)) { return false }
+                        } catch let error as APIError where error.status == 404 || error.status == 403 || error.code == "no_key" {
+                            // It is not on the server any more, or does not open: waiting changes nothing.
+                            continue
+                        } catch {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            )
+            await apply(changes, arrived: true)
+        } catch let error as APIError where error.code == "device_required" {
+            deviceRegistered = false
+        } catch {
+            // No connection: it all waits on the server.
+        }
+    }
+
+    /// Shows what changed in the 1 to 1 chats. `arrived`: it came from somebody else, so what is
+    /// new counts as unread and as delivered.
+    private func apply(_ changes: ChatSync.Changes, arrived: Bool) async {
+        guard let messenger, !changes.isEmpty else { return }
+        for id in changes.files {
+            await files.remove(id)
+            await media.remove(id)
+        }
+        var touched = Set(changes.cleared.keys)
+        for id in changes.cleared.keys where threads[id] != nil {
+            guard let chat = conversation(id) else { continue }
+            let left = await messenger.open(await store.page(in: id, limit: Self.pageSize), in: chat)
+            threads[id]?.messages = left
+            threads[id]?.hasMore = false
+        }
+        if !changes.removed.isEmpty {
+            drop(Set(changes.removed))
+            // Which chats they were in is not said: every 1 to 1 chat gets its line worked out again.
+            touched.formUnion(conversations.filter { $0.kind == .direct }.map(\.id))
+        }
+        var news: Set<String> = []
+        for sealed in changes.messages {
+            let id = sealed.conversationId
+            var chat = conversation(id)
+            if chat == nil, let fetched = try? await api.conversation(id) {
+                await adopt(fetched)
+                chat = fetched
+            }
+            guard let chat else { continue }
+            touched.insert(id)
+            let known = threads[id]?.messages.contains { $0.id == sealed.id } ?? false
+            let isNew = !known && !sealed.isGone && (chat.lastMessage?.seq ?? -1) < sealed.seq
+            let message = await messenger.open(sealed, in: chat)
+            if threads[id] != nil, !isGone(sealed) {
+                if id == activeConversationId {
+                    withAnimation(.snappy(duration: 0.28)) { put(message, in: id) }
+                } else {
+                    put(message, in: id)
+                }
+            }
+            pending.removeAll { $0.clientId == message.clientId }
+            guard arrived, isNew, message.senderId != me else { continue }
+            typing[id]?[message.senderId] = nil
+            news.insert(id)
+            if case .voice(let item) = message.body { Transcripts.shared.consider(item, in: id, session: self) }
+        }
+        for id in touched { await summarize(id) }
+        for id in news {
+            if activeConversationId == id, UIApplication.shared.applicationState == .active {
+                markRead(id)
+            } else if let chat = conversation(id) {
+                markDelivered(chat)
+            }
+        }
+        updateBadge()
+        saveChats()
+        await saveKeys()
+    }
+
+    private func saveActions() {
+        let snapshot = actions
+        Task { await disk.save(snapshot, as: "actions.json") }
+    }
+
+    /// Does something in a 1 to 1 chat: on this phone at once, and then on its way to the other
+    /// devices. With a label it waits five seconds first, in which it can be undone.
+    private func act(undo label: String? = nil, _ make: (DeviceQueue) async throws -> (action: DeviceQueue.Action, changes: ChatSync.Changes)) async {
+        guard let queue else { return }
+        await storing?.value
+        do {
+            let done = try await make(queue)
+            await apply(done.changes, arrived: false)
+            actions.append(done.action)
+            saveActions()
+            if let label {
+                hold(done.action, label: label)
+            } else {
+                await sendActions()
+            }
+        } catch {
+            show(error)
+        }
+    }
+
+    /// Five seconds to take it back. Nothing leaves the phone before.
+    private func hold(_ action: DeviceQueue.Action, label: String) {
+        // One thing at a time can be undone: the one before goes on its way now.
+        if let previous = undoable { release(previous.id) }
+        withAnimation(.snappy(duration: 0.25)) { undoable = Undoable(id: action.clientId, label: label) }
+        held[action.clientId] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Undoable.seconds))
+            guard !Task.isCancelled else { return }
+            self?.release(action.clientId)
+        }
+    }
+
+    private func release(_ id: String) {
+        held[id]?.cancel()
+        held[id] = nil
+        if undoable?.id == id { withAnimation(.snappy(duration: 0.25)) { undoable = nil } }
+        Task { await sendActions() }
+    }
+
+    /// Takes back the last thing done, while its five seconds last. Nobody else ever heard of it.
+    func undoLast() async {
+        guard let undoable, let queue, let index = actions.firstIndex(where: { $0.clientId == undoable.id }), held[undoable.id] != nil else { return }
+        held[undoable.id]?.cancel()
+        held[undoable.id] = nil
+        withAnimation(.snappy(duration: 0.25)) { self.undoable = nil }
+        let action = actions.remove(at: index)
+        saveActions()
+        if action.kind == .clear {
+            await unclear(action.conversationId)
+        } else {
+            await apply(await queue.undo(action), arrived: false)
+        }
+    }
+
+    /// Passes on what is waiting, in order. What the server refuses is taken back with a notice.
+    private func sendActions() async {
+        guard !sendingActions, phase == .ready, let queue else { return }
+        sendingActions = true
+        defer { sendingActions = false }
+        await registerDevice()
+        while var action = actions.first(where: { held[$0.clientId] == nil }) {
+            let id = action.clientId
+            if !action.applied {
+                // Emptying the chat: only now does it touch the disk.
+                guard let chat = conversation(action.conversationId) else {
+                    actions.removeAll { $0.clientId == id }
+                    saveActions()
+                    continue
+                }
+                let settled = await queue.settle(action, in: chat)
+                action = settled.action
+                if let index = actions.firstIndex(where: { $0.clientId == id }) { actions[index] = action }
+                saveActions()
+                clearing[action.conversationId] = nil
+                clearedUpTo[action.conversationId] = nil
+                await store.setFloor(nil, of: action.conversationId)
+                await apply(settled.changes, arrived: false)
+            }
+            do {
+                try await queue.send(action)
+                actions.removeAll { $0.clientId == id }
+                saveActions()
+                for file in action.files {
+                    await files.remove(file)
+                    await media.remove(file)
+                }
+            } catch let error as APIError where error.status == 0 {
+                // No connection: it goes out when there is one.
+                break
+            } catch let error as APIError where error.code == "device_required" {
+                deviceRegistered = false
+                await registerDevice()
+                if !deviceRegistered { break }
+            } catch {
+                actions.removeAll { $0.clientId == id }
+                saveActions()
+                // "Delete for me" and "empty the chat" are this account's own business: they stand.
+                guard action.kind != .hide, action.kind != .clear else { continue }
+                await apply(await queue.undo(action), arrived: false)
+                show(error)
+            }
+        }
     }
 
     // MARK: The copy on this phone
@@ -369,10 +708,17 @@ final class AppSession {
     }
 
     /// Saves one that arrived or changed. One after another, so that the last change is the one that stays.
-    private func keep(_ message: SealedMessage) {
-        storing = Task { [store, storing] in
+    /// In a 1 to 1 chat only what this phone itself just sent is saved this way (`mine`): everything
+    /// else comes through the queue, checked.
+    private func keep(_ message: SealedMessage, mine: Bool = false) {
+        let chat = conversation(message.conversationId)
+        storing = Task { [store, queue, storing] in
             await storing?.value
-            await store.put([message])
+            if let chat, chat.kind == .direct {
+                if mine { await queue?.sent(message, in: chat) }
+            } else {
+                await store.putCopies([message])
+            }
         }
     }
 
@@ -430,7 +776,8 @@ final class AppSession {
     /// the way: a page at a time, with a pause between pages.
     private func bringHistory() {
         guard backfill == nil else { return }
-        let order = conversations.sorted { ($0.lastMessageAt ?? .distantPast) > ($1.lastMessageAt ?? .distantPast) }.map(\.id)
+        // Only the groups have a history on the server.
+        let order = conversations.filter(\.isGroup).sorted { ($0.lastMessageAt ?? .distantPast) > ($1.lastMessageAt ?? .distantPast) }.map(\.id)
         let sync = sync
         backfill = Task(priority: .utility) { [weak self] in
             for id in order {
@@ -446,7 +793,7 @@ final class AppSession {
 
     /// Whether there is anything older than what the chat shows, here or on the server.
     private func hasOlder(_ conversationId: String, than seq: Int? = nil) async -> Bool {
-        if await !sync.isWhole(conversationId) { return true }
+        if conversation(conversationId)?.kind != .direct, await !sync.isWhole(conversationId) { return true }
         guard let oldest = seq ?? threads[conversationId]?.messages.first?.seq, let stored = await store.oldestSeq(in: conversationId) else { return false }
         return stored < oldest
     }
@@ -469,7 +816,7 @@ final class AppSession {
                 previews[chat.id] = nil
                 continue
             }
-            if let shown = previews[chat.id], shown.id == last.id, shown.body != .locked, last.reactions.isEmpty, last.unsentAt == nil, last.expiredAt == nil { continue }
+            if let shown = previews[chat.id], shown.id == last.id, shown.body != .locked, last.reactions.isEmpty, last.unsentAt == nil, last.expiredAt == nil, last.edit == nil { continue }
             previews[chat.id] = await messenger.open(last, in: chat)
         }
     }
@@ -578,8 +925,18 @@ final class AppSession {
     // MARK: Chats
 
     private func upsert(_ given: Conversation) {
-        let chat = settled(given)
+        var chat = settled(given)
         if let index = conversations.firstIndex(where: { $0.id == chat.id }) {
+            if chat.kind == .direct {
+                // The server knows neither of these for a 1 to 1 chat: what this phone worked out stays.
+                let known = conversations[index]
+                chat.lastMessage = known.lastMessage
+                chat.unread = known.unread
+                if let mine = chat.members.firstIndex(where: { $0.id == me }), let read = known.member(me)?.lastReadAt, read > (chat.members[mine].lastReadAt ?? .distantPast) {
+                    chat.members[mine].lastReadAt = read
+                }
+                if closed.contains(chat.id) { chat.canSend = false }
+            }
             conversations[index] = chat
         } else {
             conversations.append(chat)
@@ -591,7 +948,11 @@ final class AppSession {
     private func adopt(_ chat: Conversation) async {
         upsert(chat)
         await messenger?.learn(chat.members.map(\.user))
-        await openPreviews(for: [settled(chat)])
+        if chat.kind == .direct {
+            await summarize(chat.id)
+        } else {
+            await openPreviews(for: [settled(chat)])
+        }
         await noteKeyChanges()
     }
 
@@ -606,6 +967,15 @@ final class AppSession {
     func loadThread(_ conversationId: String) async {
         guard let messenger, let chat = conversation(conversationId) else { return }
         await openSaved(chat)
+        if chat.kind == .direct {
+            // All there is of it is on this phone, plus whatever still waits in the queue.
+            threads[conversationId]?.loaded = true
+            let more = await hasOlder(conversationId)
+            threads[conversationId]?.hasMore = more
+            await drainQueue()
+            await saveKeys()
+            return
+        }
         // Little or nothing here yet (a new phone, a chat never opened): bring the newest page now.
         if (threads[conversationId]?.messages.count ?? 0) < Self.pageSize, await !sync.isWhole(conversationId) {
             if (try? await sync.backfill(conversationId, limit: Self.pageSize)) != nil {
@@ -632,7 +1002,7 @@ final class AppSession {
         threads[conversationId]?.loadingOlder = true
         defer { threads[conversationId]?.loadingOlder = false }
         var page = await store.page(in: conversationId, before: oldest.seq, limit: Self.pageSize)
-        if page.isEmpty, await !sync.isWhole(conversationId) {
+        if page.isEmpty, chat.isGroup, await !sync.isWhole(conversationId) {
             guard (try? await sync.backfill(conversationId)) != nil else { return }
             page = await store.page(in: conversationId, before: oldest.seq, limit: Self.pageSize)
         }
@@ -664,7 +1034,16 @@ final class AppSession {
         guard conversations[index].unread > 0 || previews[conversationId].map({ $0.senderId != me }) == true else { return }
         conversations[index].unread = 0
         updateBadge()
-        Task { try? await api.mark(conversationId, read: true) }
+        if conversations[index].kind == .direct {
+            // Up to the newest message this phone has: the server cannot know which that is.
+            let through = conversations[index].lastMessage?.createdAt
+            if let through, let mine = conversations[index].members.firstIndex(where: { $0.id == me }) {
+                conversations[index].members[mine].lastReadAt = max(conversations[index].members[mine].lastReadAt ?? .distantPast, through)
+            }
+            Task { try? await api.mark(conversationId, read: true, through: through) }
+        } else {
+            Task { try? await api.mark(conversationId, read: true) }
+        }
         UNUserNotificationCenter.current().getDeliveredNotifications { notices in
             let mine = notices.filter { $0.request.content.threadIdentifier == conversationId }.map(\.request.identifier)
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: mine)
@@ -715,6 +1094,10 @@ final class AppSession {
     /// copies on this phone are cleaned up behind, once the server has accepted.
     func clearChat(_ conversationId: String) async {
         guard let before = conversation(conversationId) else { return }
+        if before.kind == .direct {
+            await clearDirect(before)
+            return
+        }
         let thread = threads[conversationId]
         let preview = previews[conversationId]
         let waiting = pending.filter { $0.conversationId == conversationId }
@@ -748,6 +1131,58 @@ final class AppSession {
             upsert(before)
             show(error)
         }
+    }
+
+    /// A 1 to 1 chat is emptied on the phones, not on the server. It looks empty at once; the disk is
+    /// touched when the five seconds to undo it are over, and then the other devices of this
+    /// account are told, sealed, up to which message.
+    private func clearDirect(_ before: Conversation) async {
+        guard let queue else { return }
+        let id = before.id
+        await storing?.value
+        do {
+            guard let action = try await queue.emptying(before) else { return }
+            clearing[id] = Clearing(chat: before, thread: threads[id], preview: previews[id])
+            clearedUpTo[id] = max(before.lastMessage?.seq ?? 0, threads[id]?.messages.last?.seq ?? 0)
+            await store.setFloor(clearedUpTo[id], of: id)
+            threads[id] = ChatThread(messages: [], hasMore: false, loaded: true)
+            previews[id] = nil
+            _ = change(id) {
+                $0.unread = 0
+                $0.lastMessage = nil
+            }
+            actions.append(action)
+            saveActions()
+            hold(action, label: "Chat vaciado")
+        } catch {
+            show(error)
+        }
+    }
+
+    /// The chat as it was before it was emptied, to put back if that is undone.
+    private struct Clearing {
+        var chat: Conversation
+        var thread: ChatThread?
+        var preview: ChatMessage?
+    }
+
+    @ObservationIgnored private var clearing: [String: Clearing] = [:]
+
+    private func unclear(_ conversationId: String) async {
+        clearedUpTo[conversationId] = nil
+        await store.setFloor(nil, of: conversationId)
+        if let saved = clearing.removeValue(forKey: conversationId) {
+            if let thread = saved.thread {
+                threads[conversationId] = ChatThread(messages: merge(thread.messages, with: threads[conversationId]?.messages ?? []), hasMore: thread.hasMore, loaded: thread.loaded)
+            } else {
+                threads[conversationId] = nil
+            }
+            previews[conversationId] = previews[conversationId] ?? saved.preview
+        } else {
+            threads[conversationId] = nil
+        }
+        await summarize(conversationId)
+        saveChats()
     }
 
     func noteTyping(in conversationId: String) {
@@ -994,6 +1429,7 @@ final class AppSession {
     func flush() async {
         guard !flushing, let messenger else { return }
         flushing = true
+        await registerDevice()
         // Leaving the app right after writing does not leave the message halfway.
         let extra = BackgroundTime()
         defer {
@@ -1030,7 +1466,8 @@ final class AppSession {
                     let done = try await messenger.upload(bytes, mime: file.mime, width: file.width, height: file.height, durationMs: file.durationMs, waveform: file.waveform)
                     // The sender keeps the open copy under the real id: no need to download it back,
                     // nor to decode it again when the bubble changes from one id to the other.
-                    await media.write(bytes, as: done.id)
+                    // In a 1 to 1 chat it is also the only copy there will be once the other side has theirs.
+                    await (chat.isGroup ? media : files).write(bytes, as: done.id)
                     Pictures.shared.copy(from: file.name, to: done.id)
                     item.files[index].uploaded = done
                     uploaded.append(done)
@@ -1040,7 +1477,7 @@ final class AppSession {
                 let payload = Payload(kind: item.kind, text: item.text, replyTo: item.replyTo, media: uploaded.isEmpty ? nil : uploaded)
                 let sent = try await messenger.send(payload, to: chat, clientId: item.clientId, ephemeral: item.ephemeral)
                 if let changed = sent.conversation { upsert(changed) }
-                place(sent.message, sealed: sent.sealed)
+                place(sent.message, sealed: sent.sealed, mine: true)
                 pending.removeAll { $0.clientId == item.clientId }
                 savePending()
                 for file in item.files { await media.remove(file.name) }
@@ -1051,6 +1488,14 @@ final class AppSession {
                 // Without connection it is not a failure: it keeps its clock and goes out by itself,
                 // like the ones behind it, when the connection is back or a little later.
                 if problem?.status == 0, problem?.code != "no_key" {
+                    flushLater()
+                    break
+                }
+                if problem?.code == "device_required" {
+                    // The server did not know this device yet in this session: tell it and try again.
+                    deviceRegistered = false
+                    await registerDevice()
+                    if deviceRegistered { continue }
                     flushLater()
                     break
                 }
@@ -1080,10 +1525,10 @@ final class AppSession {
     }
 
     /// Puts a message that the server has in its chat and in the list of chats.
-    private func place(_ message: ChatMessage, sealed: SealedMessage) {
+    private func place(_ message: ChatMessage, sealed: SealedMessage, mine: Bool = false) {
         let id = message.conversationId
         guard !isGone(sealed) else { return }
-        keep(sealed)
+        keep(sealed, mine: mine)
         if threads[id] != nil {
             if id == activeConversationId {
                 withAnimation(.snappy(duration: 0.28)) { put(message, in: id) }
@@ -1136,6 +1581,10 @@ final class AppSession {
 
     func react(_ emoji: String?, to message: ChatMessage) async {
         guard let messenger, let chat = conversation(message.conversationId) else { return }
+        if chat.kind == .direct {
+            await act { try await $0.react(emoji, to: message.id, in: chat) }
+            return
+        }
         let before = change(message) { shown in
             shown.reactions.removeAll { $0.userId == me }
             if let emoji { shown.reactions.append(.init(userId: me, emoji: emoji)) }
@@ -1149,9 +1598,34 @@ final class AppSession {
         }
     }
 
+    /// Whether the text of this message can still be changed: mine, in a 1 to 1 chat, sent less
+    /// than fifteen minutes ago.
+    func canEdit(_ message: ChatMessage, now: Date = Date()) -> Bool {
+        guard message.senderId == me, message.delivery == .sent, case .text = message.body,
+              let chat = conversation(message.conversationId), chat.kind == .direct, chat.canSend else { return false }
+        return now.timeIntervalSince(message.createdAt) < DeviceQueue.editWindow
+    }
+
+    /// Changes the text of a message of mine. It can be undone for five seconds; then the other
+    /// person gets the new text, sealed like a message.
+    func edit(_ message: ChatMessage, text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != message.text, let chat = conversation(message.conversationId) else { return }
+        guard canEdit(message) else {
+            notice = "Ya pasó el tiempo para editar este mensaje."
+            return
+        }
+        await act(undo: "Mensaje editado") { try await $0.edit(message.id, text: trimmed, in: chat) }
+    }
+
     /// Deletes a message of mine for everyone.
     func unsend(_ message: ChatMessage) async {
         guard let messenger, let chat = conversation(message.conversationId) else { return }
+        if chat.kind == .direct {
+            // If the other person had read it, its place stays saying it was deleted; if not, nothing does.
+            await act(undo: "Mensaje eliminado") { try await $0.deleteForBoth(message.id, in: chat) }
+            return
+        }
         let before = change(message) { shown in
             shown.body = .unsent
             shown.reactions = []
@@ -1168,6 +1642,10 @@ final class AppSession {
     /// Takes a message out of this account's view only.
     func hide(_ message: ChatMessage) async {
         let id = message.conversationId
+        if let chat = conversation(id), chat.kind == .direct {
+            await act(undo: "Eliminado para ti") { try await $0.deleteForMe([message.id], in: chat) }
+            return
+        }
         let preview = previews[id]
         hiding.insert(message.id)
         withAnimation(.snappy(duration: 0.22)) { threads[id]?.messages.removeAll { $0.id == message.id } }
@@ -1188,6 +1666,10 @@ final class AppSession {
     /// A disappearing message was seen: it goes away for everyone.
     func expire(_ message: ChatMessage) async {
         guard let messenger, let chat = conversation(message.conversationId), message.ephemeral, message.senderId != me else { return }
+        if chat.kind == .direct {
+            await act { try await $0.expire(message.id, in: chat) }
+            return
+        }
         if let sealed = try? await api.expire(message.id) {
             place(await messenger.open(sealed, in: chat), sealed: sealed)
         }
@@ -1216,6 +1698,7 @@ final class AppSession {
 
     /// A photo or a voice note, open. From this phone's sealed cache when it has been seen before.
     func file(_ item: Payload.Media) async -> Data? {
+        if let kept = await files.read(item.id) { return kept }
         if let cached = await media.read(item.id) { return cached }
         guard !item.key.isEmpty, let messenger, let bytes = try? await messenger.download(item) else { return nil }
         await media.write(bytes, as: item.id)
@@ -1282,6 +1765,10 @@ final class AppSession {
             connected = true
             watchConnection()
             retryPending()
+            Task {
+                await drainQueue()
+                await sendActions()
+            }
         case .disconnected:
             connected = false
             watchConnection()
@@ -1296,16 +1783,32 @@ final class AppSession {
         switch event {
         case .message(let sealed):
             await receive(sealed)
+        case .item(let item):
+            // Only a call: the queue is what gives things whole and in order.
+            if let queue, await queue.isNews(item) { await drainQueue() }
         case .conversation(let chat):
             await adopt(chat)
             await saveKeys()
         case .conversationGone(let id):
-            forget(conversationId: id)
+            if let chat = conversation(id), chat.kind == .direct, await store.count(in: id) > 0 {
+                // The other account is gone. What was said stays to be read; nothing more can be written.
+                closed.insert(id)
+                _ = change(id) { $0.canSend = false }
+                saveChats()
+            } else {
+                forget(conversationId: id)
+            }
         case .receipt(let conversationId, let userId, let delivered, let read):
             guard let index = conversations.firstIndex(where: { $0.id == conversationId }),
                   let member = conversations[index].members.firstIndex(where: { $0.id == userId }) else { return }
             conversations[index].members[member].lastDeliveredAt = delivered
             conversations[index].members[member].lastReadAt = read
+            if conversations[index].kind == .direct {
+                // Read on another device of mine: the count is worked out again from what is here.
+                if userId == me { await summarize(conversationId) }
+                updateBadge()
+                return
+            }
             let last = conversations[index].lastMessage?.createdAt ?? .distantPast
             if userId == me, let read, read >= last, conversationId != activeConversationId {
                 // Read on another device of mine. The date has to reach the last message: this also
@@ -1344,7 +1847,8 @@ final class AppSession {
             await adopt(fetched)
             chat = fetched
         }
-        guard let chat else { return }
+        // A 1 to 1 message never comes this way: it comes through the queue, and only from there.
+        guard let chat, chat.isGroup else { return }
         let known = threads[chat.id]?.messages.contains { $0.id == sealed.id } ?? false
         let isNew = !known && (chat.lastMessage?.seq ?? -1) < sealed.seq
         let message = await messenger.open(sealed, in: chat)

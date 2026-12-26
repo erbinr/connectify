@@ -56,6 +56,11 @@ export async function directKey(mine: CryptoKey, theirPublic: string, conversati
   return hkdf(await shared(mine, theirPublic), conversationId, 'connectify/v1/direct')
 }
 
+/** For what one device tells the same person's other devices ("delete for me", "empty the chat"). */
+export async function selfKey(mine: CryptoKey, myPublic: string, conversationId: string): Promise<CryptoKey> {
+  return hkdf(await shared(mine, myPublic), conversationId, 'connectify/v1/self')
+}
+
 export async function groupMessageKey(groupKey: Bytes, conversationId: string): Promise<CryptoKey> {
   return hkdf(groupKey, conversationId, 'connectify/v1/group')
 }
@@ -86,8 +91,19 @@ export const wrapAad = (conversationId: string, epoch: number, memberId: string)
 /** What is inside a message once decrypted. */
 export type Payload = {
   v: 1
-  kind: 'text' | 'photo' | 'voice'
+  /**
+   * In a 1 to 1 chat, "edit" and "delete" act on another message of the same author (target).
+   * "hide" (delete for me) and "clear" (empty the chat) go only to the same person's other
+   * devices, sealed with selfKey.
+   */
+  kind: 'text' | 'photo' | 'voice' | 'edit' | 'delete' | 'hide' | 'clear'
   text?: string
+  /** The id of the message an edit or a delete is about. */
+  target?: string
+  /** hide: the ids of the messages to take out of this person's view. */
+  targets?: string[]
+  /** clear: everything in the chat up to this moment goes (Unix seconds, the date of the newest message the device had). */
+  through?: number
   replyTo?: string
   effect?: string
   /** One entry per file: its id on the server and the key that opens it (base64, 32 bytes). */

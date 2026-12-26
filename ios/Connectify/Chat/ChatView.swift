@@ -8,6 +8,7 @@ struct ChatView: View {
     @Environment(AppSession.self) private var session
     @Environment(\.dismiss) private var dismiss
     @State private var replyingTo: ChatMessage?
+    @State private var editing: ChatMessage?
     @State private var showingInfo = false
     @State private var reporting: ChatMessage?
     @State private var viewing: PhotoViewer.Selection?
@@ -18,7 +19,18 @@ struct ChatView: View {
         MessageList(
             conversationId: conversationId,
             actions: .init(
-                reply: { message in withAnimation(.snappy(duration: 0.22)) { replyingTo = message } },
+                reply: { message in
+                    withAnimation(.snappy(duration: 0.22)) {
+                        editing = nil
+                        replyingTo = message
+                    }
+                },
+                edit: { message in
+                    withAnimation(.snappy(duration: 0.22)) {
+                        replyingTo = nil
+                        editing = message
+                    }
+                },
                 report: { reporting = $0 },
                 openPhoto: { message, index in viewing = .init(message: message, index: index) }
             )
@@ -26,7 +38,7 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let conversation {
                 if conversation.canSend {
-                    Composer(conversationId: conversationId, replyingTo: $replyingTo)
+                    Composer(conversationId: conversationId, replyingTo: $replyingTo, editing: $editing)
                 } else {
                     Text("Ya no puedes escribir en este chat.")
                         .font(.footnote)
@@ -93,6 +105,7 @@ struct ChatView: View {
 /// What a message can ask of the chat around it.
 struct MessageActions {
     var reply: (ChatMessage) -> Void
+    var edit: (ChatMessage) -> Void = { _ in }
     var report: (ChatMessage) -> Void
     var openPhoto: (ChatMessage, Int) -> Void
     var jump: (String) -> Void = { _ in }

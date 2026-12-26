@@ -15,6 +15,8 @@ public enum SecretName {
     public static let session = "session"
     /// The key that seals what the app keeps on disk. Never leaves this phone.
     public static let diskKey = "disk-key"
+    /// The id this device gave itself the first time. The server keeps a queue for each one.
+    public static let device = "device-id"
 
     /// The private key of one account. Kept per account so that signing in as somebody else does not lose it.
     public static func identity(_ userId: String) -> String { "identity.\(userId.lowercased())" }
@@ -149,5 +151,16 @@ public struct IdentityStore: Sendable {
 
     public func remove(for userId: String) {
         try? secrets.remove(SecretName.identity(userId))
+    }
+}
+
+/// The name this device goes by on the server: random, made here once and kept in the keychain of
+/// this phone only, so it outlives signing out and in again and says nothing about the phone.
+public enum DeviceIdentity {
+    public static func id(in secrets: any SecretStoring) -> String {
+        if let data = try? secrets.read(SecretName.device), let known = String(data: data, encoding: .utf8), UUID(uuidString: known) != nil { return known }
+        let fresh = UUID().uuidString.lowercased()
+        try? secrets.write(Data(fresh.utf8), as: SecretName.device)
+        return fresh
     }
 }

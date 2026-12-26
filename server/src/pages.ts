@@ -72,7 +72,8 @@ export function privacyPage(email: string | undefined): string {
 
 <h2>Lo esencial</h2>
 <ul>
-<li>Tus mensajes, fotos y notas de voz se cifran en tu teléfono antes de salir. Nuestros servidores solo guardan datos cifrados y no pueden leerlos. Nadie del equipo puede ver tus chats.</li>
+<li>Tus mensajes, fotos y notas de voz se cifran en tu teléfono antes de salir. Nuestros servidores solo manejan datos cifrados y no pueden leerlos. Nadie del equipo puede ver tus chats.</li>
+<li>Los mensajes de los chats entre dos personas viven en los teléfonos, no en nuestros servidores. El servidor solo los tiene, cifrados, mientras esperan a ser entregados.</li>
 <li>No guardamos tu ubicación, ni tu dirección IP (solo una huella temporal al crear cuentas, explicada más abajo), ni los datos que la cámara añade a las fotos.</li>
 <li>No hay publicidad, ni herramientas de análisis de terceros, ni se venden o ceden datos.</li>
 <li>Puedes borrar tu cuenta y todo lo que contiene desde la app, en cualquier momento.</li>
@@ -88,10 +89,12 @@ export function privacyPage(email: string | undefined): string {
 <li><strong>Tu fecha de nacimiento.</strong> Solo para comprobar que tienes la edad mínima (13 años). No se muestra a nadie.</li>
 <li><strong>Tu PIN.</strong> Un código de 6 caracteres para que te añadan sin decir tu usuario. Puedes cambiarlo cuando quieras.</li>
 <li><strong>Tus contactos dentro de la app.</strong> A quién has añadido, tus solicitudes pendientes, tus favoritos y a quién has bloqueado. No accedemos a la agenda de tu teléfono.</li>
-<li><strong>Tus mensajes, cifrados.</strong> El contenido cifrado de cada mensaje, foto y nota de voz, hasta que lo borres. Las fotos que caducan se borran del servidor cuando la otra persona las abre.</li>
+<li><strong>Los mensajes de un chat entre dos personas, solo mientras se entregan.</strong> Cada mensaje, foto o nota de voz espera cifrado en el servidor hasta que llega a los dispositivos de las dos personas. En cuanto cada dispositivo confirma que lo tiene, lo borramos. Lo que no se llega a entregar se borra a los 30 días. Lo mismo pasa con lo que haces con un mensaje: editarlo, eliminarlo o reaccionar viaja cifrado y se borra al entregarse. A partir de ahí el mensaje solo existe en los teléfonos.</li>
+<li><strong>Los mensajes de los grupos, cifrados.</strong> El contenido cifrado de cada mensaje, foto y nota de voz de un grupo se guarda en el servidor hasta que lo borres, para que llegue a todos sus miembros.</li>
+<li><strong>Un registro breve de lo enviado.</strong> De cada mensaje de un chat entre dos personas guardamos 30 días quién lo envió, en qué chat y cuándo, sin su contenido. Sirve para no entregarlo dos veces y para comprobar que solo su autor lo edita o lo elimina.</li>
 <li><strong>Datos de entrega.</strong> Aunque no podemos leer los mensajes, sí sabemos quién escribe a quién, en qué chat o grupo, a qué hora, y si el mensaje se entregó y se leyó. Hace falta para que el chat funcione.</li>
 <li><strong>Los grupos.</strong> El nombre del grupo y sus participantes. El nombre no va cifrado.</li>
-<li><strong>Tu dispositivo.</strong> El identificador que da Apple para enviarte avisos, y el nombre del dispositivo con el que iniciaste sesión.</li>
+<li><strong>Tus dispositivos.</strong> El identificador que da Apple para enviarte avisos, el nombre del dispositivo con el que iniciaste sesión, y un identificador al azar que crea la app en cada dispositivo para saber a cuáles hay que entregar tus mensajes, con su modelo (por ejemplo, "iPhone") y la última vez que se conectó. Un dispositivo que no se conecta en 30 días deja de recibir mensajes y se borra de esa lista.</li>
 <li><strong>Tu última conexión.</strong> La hora en la que usaste la app por última vez. Puedes ocultarla en Ajustes.</li>
 <li><strong>Las llamadas.</strong> Quién llamó a quién, cuándo y cuánto duró. El video y el audio van de un teléfono al otro y no se graban ni se guardan.</li>
 </ul>
@@ -109,6 +112,8 @@ export function privacyPage(email: string | undefined): string {
 <h2>Cifrado de extremo a extremo</h2>
 <p>Cada cuenta tiene una clave privada que se crea en tu teléfono y nunca sale de él, salvo a tu llavero de iCloud si lo tienes activado, para que puedas recuperar tus chats en un teléfono nuevo. Con esa clave se cifran los mensajes de modo que solo los pueden descifrar las personas del chat.</p>
 <p>Si pierdes la clave (por ejemplo, cambias de teléfono sin llavero de iCloud), no podemos recuperar tus mensajes anteriores: no tenemos forma de leerlos.</p>
+<p>Los mensajes de los chats entre dos personas se guardan en tu teléfono, cifrados otra vez con una clave que no sale de él. Por eso no aparecen en un teléfono nuevo ni si reinstalas la app: nosotros no tenemos copia. Cerrar sesión no los borra del teléfono; vuelven a verse cuando entras con la misma cuenta, y se borran si en ese teléfono entra otra cuenta o si eliminas la tuya.</p>
+<p>Eliminar un mensaje para ti y vaciar un chat se avisan a tus otros dispositivos con un cifrado que solo abre tu cuenta: el servidor no sabe a qué mensajes se refieren.</p>
 <p>El texto de los avisos se descifra en tu propio teléfono. Apple, que entrega el aviso, no recibe el contenido en claro.</p>
 <p>Si activas la transcripción de notas de voz en un chat, el audio se pasa a texto en tu propio teléfono. No se envía a ningún servidor, tampoco a los de Apple.</p>
 
@@ -134,8 +139,9 @@ export function privacyPage(email: string | undefined): string {
 
 <h2>Cuánto tiempo se guardan</h2>
 <ul>
-<li>Tu perfil y tus mensajes, mientras tengas la cuenta o hasta que los borres.</li>
-<li>Un mensaje que anulas se borra para todos, con sus archivos.</li>
+<li>Tu perfil y los mensajes de tus grupos, mientras tengas la cuenta o hasta que los borres.</li>
+<li>Los mensajes de un chat entre dos personas, hasta que se entregan y como mucho 30 días. El registro de quién envió qué, sin contenido, 30 días.</li>
+<li>Un mensaje de un grupo que eliminas para todos se borra del servidor, con sus archivos. En un chat entre dos personas, eliminarlo para ambos lo borra de los teléfonos de las dos cuando reciben el aviso: si la otra persona ya lo había leído, queda en su lugar la nota de que fue eliminado; si no, no queda nada. Si su teléfono no se conecta en 30 días, el aviso caduca.</li>
 <li>Los archivos subidos que no llegan a enviarse se borran al día siguiente.</li>
 <li>Las sesiones caducan a los 90 días sin uso.</li>
 <li>Los registros de errores técnicos se borran a los 30 días.</li>
@@ -144,7 +150,8 @@ export function privacyPage(email: string | undefined): string {
 </ul>
 
 <h2>Cómo borrar tu cuenta y tus datos</h2>
-<p>En la app: Ajustes, Cuenta, Eliminar cuenta. Se borran en el momento tu perfil, tus mensajes, tus fotos, tus notas de voz, tus contactos y tus sesiones, y se revoca el acceso con Apple. No se puede deshacer.</p>
+<p>En la app: Ajustes, Cuenta, Eliminar cuenta. Se borran en el momento tu perfil, tus mensajes, tus fotos, tus notas de voz, tus contactos y tus sesiones, y se revoca el acceso con Apple. También se borra lo que la app guardaba en ese teléfono. No se puede deshacer.</p>
+<p>Lo que enviaste en chats entre dos personas ya no está en nuestros servidores: está en los teléfonos de quienes lo recibieron, como una carta ya entregada, y borrar tu cuenta no lo quita de allí.</p>
 <p>Las denuncias que otras personas hayan hecho sobre ti se conservan sin tu cuenta, para evitar abusos: el motivo, lo que escribió quien denunció y la decisión. El contenido denunciado se borra en el plazo indicado arriba. Las denuncias que hiciste tú se conservan sin tu nombre.</p>
 <p>Si al borrar tu cuenta tenía denuncias sin revisar o confirmadas en los últimos 12 meses, o estaba suspendida, guardamos una huella de tu correo y de tu forma de entrar para que no sirvan para crear otra cuenta. No guardamos el correo ni el identificador: la huella es un código calculado con una clave secreta, que solo permite reconocerlos si se vuelven a usar. Si descartamos la denuncia, se borra. Lo hacemos por nuestro interés legítimo en proteger a las demás personas. Si crees que es un error, escribe a ${contact(email)} y una persona lo revisará.</p>
 <p>Si creaste la clave de un grupo, queda guardada la clave pública con la que se selló, sin tu cuenta ni tu nombre, para que los demás miembros puedan seguir leyendo sus propios mensajes.</p>
@@ -217,6 +224,9 @@ export function supportPage(email: string | undefined): string {
 <h2>¿Cómo borro mi cuenta?</h2>
 <p>En Ajustes, Cuenta, Eliminar cuenta. Se borra todo en el momento y no se puede deshacer. Si no puedes entrar en la app, escríbenos y la borramos nosotros.</p>
 <h2>He cambiado de teléfono y no veo mis mensajes</h2>
-<p>Los mensajes están cifrados con una clave que vive en tu teléfono. Si tenías el llavero de iCloud activado, se recupera sola al entrar con el mismo Apple ID. Si no, los mensajes anteriores no se pueden recuperar.</p>`,
+<p>Los mensajes de los chats entre dos personas viven solo en los teléfonos: nuestros servidores los borran en cuanto se entregan, así que en un teléfono nuevo esos chats empiezan vacíos. Siguen en tu teléfono anterior mientras conserves la app.</p>
+<p>Los mensajes de los grupos sí vuelven a aparecer. Están cifrados con una clave que vive en tu teléfono: si tenías el llavero de iCloud activado, se recupera sola al entrar con el mismo Apple ID. Si no, los mensajes anteriores no se pueden leer.</p>
+<h2>¿Puedo editar o eliminar un mensaje que ya envié?</h2>
+<p>Mantén pulsado el mensaje. En un chat entre dos personas puedes editar el texto durante 15 minutos, eliminarlo para ambos o eliminarlo solo para ti. Después de cada una de esas acciones tienes 5 segundos para deshacerla.</p>`,
   )
 }

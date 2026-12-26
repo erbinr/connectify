@@ -549,10 +549,59 @@ public final class APIClient: Sendable {
         return answer.message
     }
 
-    /// `read: false` only says "it reached my phone".
-    public func mark(_ conversationId: String, read: Bool) async throws {
-        struct Body: Encodable { var read: Bool }
-        let _: Ok = try await post("conversations/\(conversationId)/read", Body(read: read))
+    /// `read: false` only says "it reached my phone". `through` is the date of the newest message
+    /// this phone has of the chat: in a 1 to 1 chat the server cannot know it otherwise.
+    public func mark(_ conversationId: String, read: Bool, through: Date? = nil) async throws {
+        struct Body: Encodable {
+            var read: Bool
+            var through: String?
+        }
+        // A millisecond past it: the date loses its microseconds on the way and must not fall short.
+        let _: Ok = try await post("conversations/\(conversationId)/read", Body(read: read, through: through.map { Timestamp.format($0.addingTimeInterval(0.001)) }))
+    }
+
+    // MARK: This device's queue
+
+    /// Tells the server which device this session runs on. Until then it can neither send nor
+    /// receive in a 1 to 1 chat. The id is made once on the device and outlives its sessions.
+    public func registerDevice(id: String, name: String?) async throws {
+        struct Body: Encodable {
+            var id: String
+            var name: String?
+        }
+        let _: Ok = try await send("PUT", "device", body: Body(id: id, name: name))
+    }
+
+    public struct QueuePage: Decodable, Sendable {
+        public var items: [QueueItem]
+        public var after: Int
+        public var more: Bool
+    }
+
+    /// What waits for this device, oldest first.
+    public func queue(after: Int = 0, limit: Int = 200) async throws -> QueuePage {
+        try await get("queue", query: ["after": String(after), "limit": String(limit)])
+    }
+
+    /// "This device has them on disk": the server forgets them, and the files nobody else waits for.
+    public func acknowledge(_ itemIds: [String]) async throws {
+        struct Body: Encodable { var ids: [String] }
+        guard !itemIds.isEmpty else { return }
+        let _: Ok = try await post("queue/ack", Body(ids: itemIds))
+    }
+
+    /// Something done to a message of a 1 to 1 chat, or to the chat. Sending it again with the same
+    /// client id changes nothing.
+    public func act(_ kind: QueueItem.Kind, in conversationId: String, clientId: String, messageId: String? = nil, ciphertext: String? = nil, keyVersions: [Int] = []) async throws {
+        struct Body: Encodable {
+            var kind: String
+            var clientId: String
+            var messageId: String?
+            var ciphertext: String?
+            var keyVersions: [Int]
+        }
+        let body = Body(kind: kind.rawValue, clientId: clientId, messageId: messageId, ciphertext: ciphertext, keyVersions: keyVersions)
+        let _: Ok = try await post("conversations/\(conversationId)/actions", body)
     }
 
     public func typing(in conversationId: String) async {

@@ -167,7 +167,8 @@ public actor Messenger {
         // In a 1 to 1 chat the message says which key version each side had: [sender, the other].
         let peerVersion: Int? = sealed.keyVersions.count == 2 ? (senderId == myId ? sealed.keyVersions[1] : sealed.keyVersions[0]) : nil
         guard let key = await messageKey(conversation, epoch: sealed.epoch, peerVersion: peerVersion),
-              let payload = E2E.openMessage(ciphertext, key: key, conversationId: sealed.conversationId, senderId: senderId, clientId: clientId) else {
+              let payload = E2E.openMessage(ciphertext, key: key, conversationId: sealed.conversationId, senderId: senderId, clientId: clientId),
+              payload.kind.isMessage else {
             return gone(.locked)
         }
         var reactions: [ChatMessage.Reaction] = []
@@ -182,7 +183,72 @@ public actor Messenger {
                 break
             }
         }
-        return ChatMessage(payload: payload, sealed: sealed, senderId: senderId, reactions: reactions)
+        var message = ChatMessage(payload: payload, sealed: sealed, senderId: senderId, reactions: reactions)
+        // The edit is sealed by the same author as the message. One that does not open, or is about
+        // something else, is ignored: the original text stays.
+        if let edit = sealed.edit, case .text = message.body,
+           let changed = openAction(ciphertext: edit.ciphertext, clientId: edit.clientId, senderId: senderId, keyVersions: edit.keyVersions, in: conversation),
+           changed.kind == .edit, changed.target == sealed.id, let text = changed.text {
+            message.body = .text(text)
+            message.editedAt = edit.at
+        }
+        return message
+    }
+
+    // MARK: Actions on messages of a 1 to 1 chat
+
+    public struct SealedAction: Sendable, Equatable {
+        public var ciphertext: String
+        public var keyVersions: [Int]
+    }
+
+    private static let noKey = APIError(status: 0, message: "No se pudo cifrar en este teléfono.", code: "no_key")
+
+    /// Seals an edit or a "delete for both" for the other person and for my other devices.
+    public func sealAction(_ payload: Payload, in conversation: Conversation, clientId: String) throws -> SealedAction {
+        guard !conversation.isGroup, payload.kind == .edit || payload.kind == .delete, let peer = conversation.peer(of: myId),
+              let key = directKey(conversation, peerVersion: peer.user.keyVersion),
+              let ciphertext = E2E.sealMessage(payload, key: key, conversationId: conversation.id, senderId: myId, clientId: clientId) else {
+            throw Self.noKey
+        }
+        return SealedAction(ciphertext: ciphertext, keyVersions: [myKeyVersion, peer.user.keyVersion])
+    }
+
+    /// Opens an edit or a delete that `senderId` sealed. Nil unless that person, with a key this
+    /// phone knows as theirs, sealed it for this chat under that client id.
+    public func openAction(ciphertext: String, clientId: String, senderId: String, keyVersions: [Int], in conversation: Conversation) -> Payload? {
+        guard !conversation.isGroup, conversation.member(senderId) != nil else { return nil }
+        let peerVersion: Int? = keyVersions.count == 2 ? (senderId == myId ? keyVersions[1] : keyVersions[0]) : nil
+        // The key may have changed between the message and what was done to it.
+        for key in [directKey(conversation, peerVersion: peerVersion), directKey(conversation, peerVersion: nil)] {
+            guard let key, let payload = E2E.openMessage(ciphertext, key: key, conversationId: conversation.id, senderId: senderId, clientId: clientId) else { continue }
+            return payload
+        }
+        return nil
+    }
+
+    /// Seals a "delete for me" or an "empty the chat" for my other devices. Nobody else can open
+    /// it or make one, the server included.
+    public func sealOwn(_ payload: Payload, conversationId: String, clientId: String) throws -> SealedAction {
+        guard payload.kind == .hide || payload.kind == .clear, let key = E2E.selfKey(identity, conversationId: conversationId),
+              let ciphertext = E2E.sealMessage(payload, key: key, conversationId: conversationId, senderId: myId, clientId: clientId) else {
+            throw Self.noKey
+        }
+        return SealedAction(ciphertext: ciphertext, keyVersions: [myKeyVersion])
+    }
+
+    public func openOwn(ciphertext: String, clientId: String, conversationId: String) -> Payload? {
+        guard let key = E2E.selfKey(identity, conversationId: conversationId) else { return nil }
+        return E2E.openMessage(ciphertext, key: key, conversationId: conversationId, senderId: myId, clientId: clientId)
+    }
+
+    /// Seals a reaction for a 1 to 1 chat.
+    public func sealReaction(_ emoji: String, to messageId: String, in conversation: Conversation) throws -> String {
+        guard !conversation.isGroup, let key = directKey(conversation, peerVersion: conversation.peer(of: myId)?.user.keyVersion),
+              let sealed = E2E.sealReaction(emoji, key: key, conversationId: conversation.id, userId: myId, messageId: messageId) else {
+            throw APIError(status: 0, message: "No se pudo cifrar la reacción en este teléfono.", code: "no_key")
+        }
+        return sealed
     }
 
     /// In the order given.

@@ -167,6 +167,7 @@ struct MessageRow: View, Equatable {
             if message.ephemeral, !message.isGone {
                 Image(systemName: "timer").accessibilityLabel("Desaparece al verse")
             }
+            if message.editedAt != nil, !message.isGone { Text("editado") }
             Text(TimeText.clock(message.createdAt))
             if row.mine, !message.isGone { Ticks(receipt: row.receipt, color: color, readColor: .white) }
         }
@@ -258,6 +259,10 @@ struct MessageRow: View, Equatable {
             }
             if let text = message.text, !text.isEmpty {
                 Button { UIPasteboard.general.string = text } label: { Label("Copiar", systemImage: "doc.on.doc") }
+            }
+            // Only my own text, in a 1 to 1 chat, during its first fifteen minutes.
+            if session.canEdit(message) {
+                Button { actions.edit(message) } label: { Label("Editar", systemImage: "pencil") }
             }
         }
         if message.delivery == .sending {

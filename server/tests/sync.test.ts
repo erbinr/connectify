@@ -9,13 +9,13 @@ afterAll(() => world.close())
 
 const junk = (fill = 5) => Buffer.alloc(40, fill).toString('base64')
 
-async function direct(a: Person, b: Person) {
-  await world.befriend(a, b)
-  const { conversation } = await world.api('POST', '/v1/conversations/direct', { token: a.token, body: { userId: b.id } })
+/** A group: what the server still stores. A 1 to 1 chat never reaches /sync. */
+async function group(owner: Person, others: Person[]) {
+  const { conversation } = await world.api('POST', '/v1/groups', { token: owner.token, body: await groupBody(owner, others) })
   return conversation as Record<string, any>
 }
 
-async function send(person: Person, conversationId: string, epoch = 0) {
+async function send(person: Person, conversationId: string, epoch = 1) {
   const { message } = await world.api('POST', `/v1/conversations/${conversationId}/messages`, { token: person.token, body: { clientId: crypto.randomUUID(), ciphertext: junk(), epoch } })
   return message as Record<string, any>
 }
@@ -23,11 +23,11 @@ async function send(person: Person, conversationId: string, epoch = 0) {
 const query = (cursor: Record<string, any>, limit?: number) =>
   `/v1/sync?since=${encodeURIComponent(cursor.since)}&after=${cursor.after}${limit ? `&limit=${limit}` : ''}`
 
-describe('sincronizar con el teléfono', () => {
+describe('sincronizar los grupos con el teléfono', () => {
   it('sin punto de partida no trae mensajes, solo desde dónde seguir', async () => {
     const a = await world.person('s_a01')
     const b = await world.person('s_b01')
-    const chat = await direct(a, b)
+    const chat = await group(a, [b])
     await send(a, chat.id)
     const start = await world.api('GET', '/v1/sync', { token: b.token })
     expect(start.messages).toEqual([])
@@ -38,7 +38,7 @@ describe('sincronizar con el teléfono', () => {
   it('trae lo nuevo y lo que cambió, por páginas y sin saltarse nada', async () => {
     const a = await world.person('s_a02')
     const b = await world.person('s_b02')
-    const chat = await direct(a, b)
+    const chat = await group(a, [b])
     const sent = []
     for (let i = 0; i < 5; i++) sent.push(await send(a, chat.id))
     let cursor: Record<string, any> = { since: new Date(Date.now() - 3600_000).toISOString(), after: 0 }
@@ -71,8 +71,8 @@ describe('sincronizar con el teléfono', () => {
     const a = await world.person('s_a03')
     const b = await world.person('s_b03')
     const c = await world.person('s_c03')
-    const chat = await direct(a, b)
-    const other = await direct(a, c)
+    const chat = await group(a, [b])
+    const other = await group(a, [c])
     const since = { since: new Date(Date.now() - 3600_000).toISOString(), after: 0 }
     const first = await send(a, chat.id)
     const second = await send(a, chat.id)
@@ -102,7 +102,7 @@ describe('sincronizar con el teléfono', () => {
     const a = await world.person('s_a04')
     const b = await world.person('s_b04')
     const c = await world.person('s_c04')
-    const chat = await direct(a, b)
+    const chat = await group(a, [b])
     await expect(world.api('GET', `/v1/conversations/${chat.id}/seqs`, { token: c.token })).rejects.toThrow()
     await expect(world.api('GET', '/v1/sync?since=ayer', { token: a.token })).rejects.toThrow()
   })

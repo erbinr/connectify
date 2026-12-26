@@ -258,6 +258,13 @@ public struct SealedReaction: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey { case userId, ciphertext, epoch, createdAt }
 
+    public init(userId: String, ciphertext: String, epoch: Int = 0, createdAt: Date? = nil) {
+        self.userId = userId.lowercased()
+        self.ciphertext = ciphertext
+        self.epoch = epoch
+        self.createdAt = createdAt
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         userId = try c.decode(String.self, forKey: .userId).lowercased()
@@ -267,7 +274,25 @@ public struct SealedReaction: Codable, Sendable, Equatable {
     }
 }
 
-/// A message as the server keeps it: sealed. `Messenger` turns it into a `ChatMessage`.
+/// The new text of a message of a 1 to 1 chat, sealed by its author like a message of its own.
+/// Only the phones keep it, next to the message it changes.
+public struct SealedEdit: Codable, Sendable, Equatable {
+    /// The edit's own client id: part of what its seal is bound to.
+    public var clientId: String
+    public var ciphertext: String
+    public var keyVersions: [Int]
+    public var at: Date
+
+    public init(clientId: String, ciphertext: String, keyVersions: [Int], at: Date) {
+        self.clientId = clientId.lowercased()
+        self.ciphertext = ciphertext
+        self.keyVersions = keyVersions
+        self.at = at
+    }
+}
+
+/// A message as it travels and as the phone keeps it: sealed. `Messenger` turns it into a `ChatMessage`.
+/// The server stores the ones of a group; the ones of a 1 to 1 chat only wait there to be delivered.
 public struct SealedMessage: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var seq: Int
@@ -287,9 +312,11 @@ public struct SealedMessage: Codable, Sendable, Equatable, Identifiable {
     public var unsentAt: Date?
     public var createdAt: Date
     public var reactions: [SealedReaction]
+    /// The last edit, in a 1 to 1 chat. The server never sends it inside a message: the phone adds it.
+    public var edit: SealedEdit?
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, conversationId, senderId, clientId, ciphertext, epoch, keyVersions, mediaIds, ephemeral, expiredAt, unsentAt, createdAt, reactions
+        case id, seq, conversationId, senderId, clientId, ciphertext, epoch, keyVersions, mediaIds, ephemeral, expiredAt, unsentAt, createdAt, reactions, edit
     }
 
     public init(from decoder: Decoder) throws {
@@ -308,6 +335,59 @@ public struct SealedMessage: Codable, Sendable, Equatable, Identifiable {
         unsentAt = c.optional(.unsentAt)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         reactions = c.value(.reactions, or: [])
+        edit = c.optional(.edit)
+    }
+
+    /// Deleted for everyone or already seen: only the mark is left.
+    public var isGone: Bool { unsentAt != nil || expiredAt != nil }
+}
+
+/// Something waiting for this device in its queue on the server: a message of a 1 to 1 chat, or
+/// what was done to one. Once the device has it on disk it says so and the server forgets it.
+public struct QueueItem: Decodable, Sendable, Equatable, Identifiable {
+    public enum Kind: String, Codable, Sendable { case message, edit, delete, reaction, hide, clear, expire }
+
+    public var id: String
+    /// Nil when this version of the app does not know the kind.
+    public var kind: Kind?
+    public var conversationId: String
+    public var messageId: String?
+    public var senderId: String
+    public var at: Date
+    public var message: SealedMessage?
+    public var clientId: String?
+    public var ciphertext: String?
+    public var keyVersions: [Int]
+
+    enum CodingKeys: String, CodingKey { case id, kind, conversationId, messageId, senderId, at, message, clientId, ciphertext, keyVersions }
+
+    public init(id: String, kind: Kind, conversationId: String, messageId: String? = nil, senderId: String, at: Date, message: SealedMessage? = nil, clientId: String? = nil, ciphertext: String? = nil, keyVersions: [Int] = []) {
+        self.id = id.lowercased()
+        self.kind = kind
+        self.conversationId = conversationId.lowercased()
+        self.messageId = messageId?.lowercased()
+        self.senderId = senderId.lowercased()
+        self.at = at
+        self.message = message
+        self.clientId = clientId?.lowercased()
+        self.ciphertext = ciphertext
+        self.keyVersions = keyVersions
+    }
+
+    /// Never fails once there is an id: an item this app cannot read still has to be confirmed,
+    /// or it would stand in the way of the rest of the queue.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id).lowercased()
+        kind = (c.optional(.kind) as String?).flatMap(Kind.init(rawValue:))
+        conversationId = ((c.optional(.conversationId) as String?) ?? "").lowercased()
+        messageId = (c.optional(.messageId) as String?)?.lowercased()
+        senderId = ((c.optional(.senderId) as String?) ?? "").lowercased()
+        at = c.optional(.at) ?? Date()
+        message = try? c.decodeIfPresent(SealedMessage.self, forKey: .message)
+        clientId = (c.optional(.clientId) as String?)?.lowercased()
+        ciphertext = c.optional(.ciphertext)
+        keyVersions = c.value(.keyVersions, or: [])
     }
 }
 
@@ -479,8 +559,10 @@ public enum LiveEvent: Sendable, Equatable {
     /// A chat is new or changed (members, name, key).
     case conversation(Conversation)
     case conversationGone(conversationId: String)
-    /// A message is new or changed (unsent, reaction, expired).
+    /// A message of a group is new or changed (unsent, reaction, expired).
     case message(SealedMessage)
+    /// Something new in this device's queue: a message of a 1 to 1 chat or what was done to one.
+    case item(QueueItem)
     case receipt(conversationId: String, userId: String, lastDeliveredAt: Date?, lastReadAt: Date?)
     case typing(conversationId: String, userId: String)
     case presence(userId: String, online: Bool, lastSeenAt: Date?)
@@ -493,7 +575,7 @@ public enum LiveFrame: Sendable, Equatable, Decodable {
     case event(LiveEvent, seq: Int?)
 
     enum CodingKeys: String, CodingKey {
-        case type, seq, user, userId, conversation, conversationId, message, lastDeliveredAt, lastReadAt, online, lastSeenAt
+        case type, seq, user, userId, conversation, conversationId, message, item, lastDeliveredAt, lastReadAt, online, lastSeenAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -512,6 +594,7 @@ public enum LiveFrame: Sendable, Equatable, Decodable {
         case "conversation": self = .event(.conversation(try c.decode(Conversation.self, forKey: .conversation)), seq: seq)
         case "conversation_gone": self = .event(.conversationGone(conversationId: try id(.conversationId)), seq: seq)
         case "message": self = .event(.message(try c.decode(SealedMessage.self, forKey: .message)), seq: seq)
+        case "item": self = .event(.item(try c.decode(QueueItem.self, forKey: .item)), seq: seq)
         case "receipt":
             self = .event(.receipt(conversationId: try id(.conversationId), userId: try id(.userId), lastDeliveredAt: c.optional(.lastDeliveredAt), lastReadAt: c.optional(.lastReadAt)), seq: seq)
         case "typing": self = .event(.typing(conversationId: try id(.conversationId), userId: try id(.userId)), seq: seq)

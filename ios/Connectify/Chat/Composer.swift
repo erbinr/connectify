@@ -6,8 +6,12 @@ import SwiftUI
 struct Composer: View {
     let conversationId: String
     @Binding var replyingTo: ChatMessage?
+    /// A message of mine whose text is being changed. While set, the field holds that text.
+    @Binding var editing: ChatMessage?
     @Environment(AppSession.self) private var session
     @State private var draft = ""
+    /// What was in the field before the edit began: it comes back afterwards.
+    @State private var aside = ""
     @State private var picked: [PhotosPickerItem] = []
     @State private var photos: [PreparedPhoto] = []
     @State private var loadingPhotos = false
@@ -20,8 +24,8 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let replyingTo { replyBar(replyingTo) }
-            if !photos.isEmpty || loadingPhotos { photoTray }
+            if let editing { editBar(editing) } else if let replyingTo { replyBar(replyingTo) }
+            if editing == nil, !photos.isEmpty || loadingPhotos { photoTray }
             if recorder.recording {
                 recordingBar.transition(.opacity)
             } else {
@@ -32,12 +36,23 @@ struct Composer: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .animation(.snappy(duration: 0.22), value: replyingTo?.id)
+        .animation(.snappy(duration: 0.22), value: editing?.id)
         .animation(.snappy(duration: 0.22), value: photos.count)
         .animation(.snappy(duration: 0.22), value: recorder.recording)
         .onAppear { draft = session.drafts[conversationId] ?? "" }
-        .onDisappear { session.keepDraft(draft, in: conversationId) }
+        .onDisappear { session.keepDraft(editing == nil ? draft : aside, in: conversationId) }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { session.keepDraft(draft, in: conversationId) }
+            if phase != .active { session.keepDraft(editing == nil ? draft : aside, in: conversationId) }
+        }
+        .onChange(of: editing?.id) { before, id in
+            if id != nil {
+                if before == nil { aside = draft }
+                draft = editing?.text ?? ""
+                focused = true
+            } else {
+                draft = aside
+                aside = ""
+            }
         }
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
@@ -56,28 +71,39 @@ struct Composer: View {
 
     private var inputBar: some View {
         HStack(alignment: .bottom, spacing: 2) {
-            PhotosPicker(selection: $picked, maxSelectionCount: 10, matching: .images) {
-                Image(systemName: "photo.on.rectangle.angled").font(.system(size: 19, weight: .medium)).frame(width: 46, height: 46).contentShape(Rectangle())
+            if editing == nil {
+                PhotosPicker(selection: $picked, maxSelectionCount: 10, matching: .images) {
+                    Image(systemName: "photo.on.rectangle.angled").font(.system(size: 19, weight: .medium)).frame(width: 46, height: 46).contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle(scale: 0.88))
+                .foregroundStyle(Color.accentColor)
+                .accessibilityLabel("Adjuntar fotos")
+            } else {
+                Color.clear.frame(width: 14, height: 46)
             }
-            .buttonStyle(PressStyle(scale: 0.88))
-            .foregroundStyle(Color.accentColor)
-            .accessibilityLabel("Adjuntar fotos")
             TextField("Mensaje", text: $draft, axis: .vertical)
                 .lineLimit(1...6)
                 .focused($focused)
                 .padding(.vertical, 12)
                 .onChange(of: draft) { _, value in
-                    if focused, !value.isEmpty { session.noteTyping(in: conversationId) }
+                    if focused, !value.isEmpty, editing == nil { session.noteTyping(in: conversationId) }
                 }
             // One button that changes its job, so the hand does not have to look for it.
-            Button {
-                if canSend { send() } else { record() }
-            } label: {
-                roundButton(canSend ? "arrow.up" : "mic.fill", filled: canSend)
+            if editing != nil {
+                Button { saveEdit() } label: { roundButton("checkmark", filled: hasText) }
+                    .buttonStyle(PressStyle(scale: 0.85))
+                    .disabled(!hasText)
+                    .accessibilityLabel("Guardar el cambio")
+            } else {
+                Button {
+                    if canSend { send() } else { record() }
+                } label: {
+                    roundButton(canSend ? "arrow.up" : "mic.fill", filled: canSend)
+                }
+                .buttonStyle(PressStyle(scale: 0.85))
+                .animation(.snappy(duration: 0.18), value: canSend)
+                .accessibilityLabel(canSend ? "Enviar" : "Grabar nota de voz")
             }
-            .buttonStyle(PressStyle(scale: 0.85))
-            .animation(.snappy(duration: 0.18), value: canSend)
-            .accessibilityLabel(canSend ? "Enviar" : "Grabar nota de voz")
         }
         .frame(minHeight: 50)
     }
@@ -151,6 +177,31 @@ struct Composer: View {
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func editBar(_ message: ChatMessage) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pencil").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Editando mensaje")
+                    .font(.system(.caption, design: .rounded).weight(.bold)).foregroundStyle(Color.accentColor)
+                Text(message.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Button { editing = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                .accessibilityLabel("No editar")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func saveEdit() {
+        guard let message = editing else { return }
+        let text = draft
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        editing = nil
+        Task { await session.edit(message, text: text) }
     }
 
     private var photoTray: some View {

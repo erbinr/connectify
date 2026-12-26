@@ -567,7 +567,7 @@ export function createApp(resolve: (c: Context) => Deps | null) {
       patch.archived = body.archived
     }
     if (body.clear === true) patch.clear = true
-    return c.json(await authed(c, 'cx_conversation_prefs', { p_conversation: uuid(c.req.param('id')), p_patch: patch }))
+    return c.json(after(c, await authed(c, 'cx_conversation_prefs', { p_conversation: uuid(c.req.param('id')), p_patch: patch })))
   })
 
   v1.post('/groups', async (c) => {
@@ -638,6 +638,31 @@ export function createApp(resolve: (c: Context) => Deps | null) {
   v1.get('/groups/:id/keys', async (c) => c.json(await authed(c, 'cx_group_keys', { p_conversation: uuid(c.req.param('id')) })))
 
   // -------------------------------------------------------------------------
+  // This device and what is on its way to it
+  // -------------------------------------------------------------------------
+
+  // The app sends the id it made on first launch, after signing in and every time it opens.
+  v1.put('/device', async (c) => {
+    const body = await jsonBody(c)
+    return c.json(await authed(c, 'cx_device', { p_device: uuid(body.id), p_name: optionalText(body.name, 80) }))
+  })
+
+  // What this device has not confirmed yet, oldest first.
+  v1.get('/queue', async (c) => {
+    const afterId = c.req.query('after')
+    const limit = c.req.query('limit')
+    if (afterId !== undefined && !/^\d{1,18}$/.test(afterId)) bad()
+    if (limit !== undefined && !/^\d{1,3}$/.test(limit)) bad()
+    return c.json(await authed(c, 'cx_queue', { p_after: afterId === undefined ? 0 : Number(afterId), p_limit: limit === undefined ? 200 : Number(limit) }))
+  })
+
+  // "It is on my disk": the server forgets those items, and their files once nobody waits for them.
+  v1.post('/queue/ack', async (c) => {
+    const body = await jsonBody(c)
+    return c.json(after(c, await authed(c, 'cx_ack', { p_ids: uuids(body.ids, 500) })))
+  })
+
+  // -------------------------------------------------------------------------
   // Messages
   // -------------------------------------------------------------------------
 
@@ -690,7 +715,19 @@ export function createApp(resolve: (c: Context) => Deps | null) {
 
   v1.post('/conversations/:id/read', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
-    return c.json(after(c, await authed(c, 'cx_mark', { p_conversation: uuid(c.req.param('id')), p_read: body?.read !== false })))
+    // "through": the date of the newest message this phone has, so nothing it has not received counts as read.
+    const through = body?.through
+    if (through !== undefined && through !== null && (typeof through !== 'string' || through.length > 40 || Number.isNaN(Date.parse(through)))) bad()
+    return c.json(
+      after(
+        c,
+        await authed(c, 'cx_mark_through', {
+          p_conversation: uuid(c.req.param('id')),
+          p_read: body?.read !== false,
+          p_through: typeof through === 'string' ? new Date(through).toISOString() : null,
+        }),
+      ),
+    )
   })
 
   // "Typing…": relayed to whoever is in the chat, never stored.
@@ -701,6 +738,34 @@ export function createApp(resolve: (c: Context) => Deps | null) {
     const event = { type: 'typing', conversationId, userId: targets.userId as string }
     for (const to of targets.to as string[]) deps.defer(deps.live.deliver(to, [event], true).catch(() => undefined))
     return c.json({ ok: true })
+  })
+
+  // What is done to a message of a 1 to 1 chat: edit, delete for both, react, delete for me, open a
+  // photo that goes away. It reaches every device through its queue; the server stores none of it.
+  v1.post('/conversations/:id/actions', async (c) => {
+    const body = await jsonBody(c)
+    const kind = text(body.kind, 10)
+    if (!['edit', 'delete', 'reaction', 'hide', 'clear', 'expire'].includes(kind)) bad()
+    const versions = body.keyVersions === undefined ? [] : body.keyVersions
+    if (!Array.isArray(versions) || versions.length > 2 || versions.some((v) => typeof v !== 'number' || !Number.isInteger(v) || v < 0)) bad()
+    // Deleting for me and emptying the chat say which messages only inside the seal.
+    const own = kind === 'hide' || kind === 'clear'
+    if (own && (body.messageId !== undefined || body.messageIds !== undefined)) bad()
+    const ids = own ? [] : [uuid(body.messageId)]
+    const sealed = body.ciphertext === undefined || body.ciphertext === null ? null : ciphertext(body.ciphertext, kind === 'edit' || kind === 'hide' ? 24_000 : 400)
+    return c.json(
+      after(
+        c,
+        await authed(c, 'cx_act', {
+          p_conversation: uuid(c.req.param('id')),
+          p_kind: kind,
+          p_client_id: uuid(body.clientId),
+          p_message_ids: ids,
+          p_ciphertext: sealed,
+          p_key_versions: versions,
+        }),
+      ),
+    )
   })
 
   v1.post('/messages/hide', async (c) => {

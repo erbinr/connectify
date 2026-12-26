@@ -21,7 +21,7 @@ function send(person: Person, conversationId: string, body: Record<string, unkno
 }
 
 describe('chats 1 a 1', () => {
-  it('un mensaje cifrado en un teléfono solo lo abre el otro, y el servidor guarda solo el cifrado', async () => {
+  it('un mensaje cifrado en un teléfono solo lo abre el otro, y el servidor no lo guarda', async () => {
     const ana = await world.person('c_ana')
     const beto = await world.person('c_beto')
     const chat = await direct(ana, beto)
@@ -29,21 +29,34 @@ describe('chats 1 a 1', () => {
     const anaKey = await directKey(ana.keys.privateKey, beto.keys.publicKey, chat.id)
     const ciphertext = await sealMessage(anaKey, { v: 1, kind: 'text', text: 'Hola Beto, ¿nos vemos a las 8?' }, chat.id, ana.id, clientId)
     const { message } = await world.api('POST', `/v1/conversations/${chat.id}/messages`, { token: ana.token, body: { clientId, ciphertext, keyVersions: [1, 1] } })
-
-    const stored = await world.db.pg.query<{ ciphertext: string }>('select ciphertext from public.messages where id = $1', [message.id])
-    expect(stored.rows[0]!.ciphertext).toBe(ciphertext)
     expect(Buffer.from(ciphertext, 'base64').toString('latin1')).not.toContain('Hola')
 
-    const { messages } = await world.api('GET', `/v1/conversations/${chat.id}/messages`, { token: beto.token })
+    // Nothing in the table of messages, and no history to ask for: only Beto's phone has it pending.
+    expect((await world.db.pg.query('select 1 from public.messages where conversation_id = $1', [chat.id])).rows).toHaveLength(0)
+    expect((await world.api('GET', `/v1/conversations/${chat.id}/messages`, { token: beto.token })).messages).toEqual([])
+    expect(await world.pending(ana)).toEqual([])
+    const items = await world.pending(beto)
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ id: message.id, kind: 'message', conversationId: chat.id, senderId: ana.id })
+    const got = items[0]!.message
+    expect(got).toMatchObject({ id: message.id, seq: message.seq, clientId, keyVersions: [1, 1], mediaIds: [], ephemeral: false })
+
     const betoKey = await directKey(beto.keys.privateKey, ana.keys.publicKey, chat.id)
-    expect(await openMessage(betoKey, messages[0].ciphertext, chat.id, messages[0].senderId, messages[0].clientId)).toEqual({ v: 1, kind: 'text', text: 'Hola Beto, ¿nos vemos a las 8?' })
+    expect(await openMessage(betoKey, got.ciphertext, chat.id, got.senderId, got.clientId)).toEqual({ v: 1, kind: 'text', text: 'Hola Beto, ¿nos vemos a las 8?' })
     // Moved to another chat, or signed as someone else, it does not open.
-    expect(await openMessage(betoKey, messages[0].ciphertext, crypto.randomUUID(), ana.id, clientId)).toBeNull()
-    expect(await openMessage(betoKey, messages[0].ciphertext, chat.id, beto.id, clientId)).toBeNull()
+    expect(await openMessage(betoKey, got.ciphertext, crypto.randomUUID(), ana.id, clientId)).toBeNull()
+    expect(await openMessage(betoKey, got.ciphertext, chat.id, beto.id, clientId)).toBeNull()
     // A third account cannot derive the key.
     const eva = await world.person('c_eva')
     const evaKey = await directKey(eva.keys.privateKey, ana.keys.publicKey, chat.id)
-    expect(await openMessage(evaKey, messages[0].ciphertext, chat.id, ana.id, clientId)).toBeNull()
+    expect(await openMessage(evaKey, got.ciphertext, chat.id, ana.id, clientId)).toBeNull()
+
+    // Once Beto's phone says it has it, the server has nothing left of the content.
+    await world.ack(beto, items)
+    expect(await world.pending(beto)).toEqual([])
+    expect((await world.db.pg.query('select 1 from public.queue where conversation_id = $1', [chat.id])).rows).toHaveLength(0)
+    const dump = JSON.stringify((await world.db.pg.query('select * from public.sent where conversation_id = $1', [chat.id])).rows)
+    expect(dump).not.toContain(ciphertext)
   })
 
   it('enviar dos veces el mismo clientId no duplica, y el evento llega a los dos', async () => {
@@ -53,10 +66,18 @@ describe('chats 1 a 1', () => {
     const clientId = crypto.randomUUID()
     const first = await send(a, chat.id, { clientId })
     const second = await send(a, chat.id, { clientId })
-    expect(second.message.id).toBe(first.message.id)
-    expect((await world.api('GET', `/v1/conversations/${chat.id}/messages`, { token: b.token })).messages).toHaveLength(1)
-    expect(world.live.of(b.id, 'message')).toHaveLength(1)
-    expect(world.live.of(a.id, 'message')).toHaveLength(1)
+    expect(second.message).toEqual(first.message)
+    expect(await world.pending(b)).toHaveLength(1)
+    expect(world.live.of(b.id, 'item')).toHaveLength(1)
+    expect(world.live.of(a.id, 'item')).toHaveLength(1)
+    // Also after it was delivered: the retry does not send it again.
+    await world.ack(b, await world.pending(b))
+    expect((await send(a, chat.id, { clientId })).message.id).toBe(first.message.id)
+    expect(await world.pending(b)).toEqual([])
+    // The same clientId cannot be reused in another chat.
+    const c = await world.person('d_c12')
+    const other = await direct(a, c)
+    expect((await world.refused('POST', `/v1/conversations/${other.id}/messages`, { token: a.token, body: { clientId, ciphertext: junk() } })).code).toBe('invalid_request')
   })
 
   it('quien no está en el chat no lee, no escribe y no ve sus archivos', async () => {
@@ -69,12 +90,18 @@ describe('chats 1 a 1', () => {
     expect((await world.refused('GET', `/v1/conversations/${chat.id}/messages`, { token: intruder.token })).code).toBe('not_found')
     expect((await world.refused('POST', `/v1/conversations/${chat.id}/messages`, { token: intruder.token, body: { clientId: crypto.randomUUID(), ciphertext: junk() } })).code).toBe('not_found')
     expect((await world.refused('GET', `/v1/media/${mediaId}`, { token: intruder.token })).code).toBe('not_found')
+    expect(await world.pending(intruder)).toEqual([])
     expect((await world.request('GET', `/v1/media/${mediaId}`, { token: b.token })).status).toBe(200)
     // Nobody can attach a file that is someone else's.
     expect((await world.refused('POST', `/v1/conversations/${chat.id}/messages`, { token: b.token, body: { clientId: crypto.randomUUID(), ciphertext: junk(), mediaIds: [mediaId] } })).code).toBe('invalid_media')
+    // Nor confirm what is on its way to someone else.
+    const waiting = await world.pending(b)
+    await world.ack(intruder, waiting)
+    await world.ack(a, waiting)
+    expect(await world.pending(b)).toHaveLength(1)
   })
 
-  it('una foto viaja cifrada: el bucket no tiene la imagen y la clave va dentro del mensaje', async () => {
+  it('una foto viaja cifrada y se borra del servidor en cuanto el otro teléfono la tiene', async () => {
     const a = await world.person('p_a12')
     const b = await world.person('p_b12')
     const chat = await direct(a, b)
@@ -86,65 +113,42 @@ describe('chats 1 a 1', () => {
     const chatKey = await directKey(a.keys.privateKey, b.keys.publicKey, chat.id)
     const ciphertext = await sealMessage(chatKey, { v: 1, kind: 'photo', media: [{ id, key, mime: 'image/jpeg', width: 800, height: 600 }] }, chat.id, a.id, clientId)
     await world.api('POST', `/v1/conversations/${chat.id}/messages`, { token: a.token, body: { clientId, ciphertext, mediaIds: [id] } })
-    const { messages } = await world.api('GET', `/v1/conversations/${chat.id}/messages`, { token: b.token })
-    const payload = await openMessage(await directKey(b.keys.privateKey, a.keys.publicKey, chat.id), messages[0].ciphertext, chat.id, a.id, clientId)
+    const items = await world.pending(b)
+    const payload = await openMessage(await directKey(b.keys.privateKey, a.keys.publicKey, chat.id), items[0]!.message.ciphertext, chat.id, a.id, clientId)
     const downloaded = new Uint8Array(await (await world.request('GET', `/v1/media/${payload!.media![0]!.id}`, { token: b.token })).arrayBuffer())
     expect(await openFile(downloaded, payload!.media![0]!.key)).toEqual(photo)
+    const files = world.storage.files.size
+    await world.ack(b, items)
+    expect(world.storage.files.size).toBe(files - 1)
+    expect((await world.refused('GET', `/v1/media/${id}`, { token: b.token })).code).toBe('not_found')
+    expect((await world.refused('GET', `/v1/media/${id}`, { token: a.token })).code).toBe('not_found')
   })
 
-  it('entregado y leído: la lista cuenta los no leídos y el otro recibe el aviso', async () => {
+  it('entregado y leído: el otro recibe el aviso, y no cuenta como leído lo que el teléfono aún no tiene', async () => {
     const a = await world.person('q_a12')
     const b = await world.person('q_b12')
     const chat = await direct(a, b)
-    await send(a, chat.id)
-    await send(a, chat.id)
+    const first = (await send(a, chat.id)).message
+    await new Promise((done) => setTimeout(done, 5))
+    const second = (await send(a, chat.id)).message
     const list = async (who: Person) => (await world.api('GET', '/v1/conversations', { token: who.token })).conversations
-    expect((await list(b))[0].unread).toBe(2)
-    expect((await list(a))[0].unread).toBe(0)
+    // The count of unread ones is the phone's: the server has no messages to count.
+    expect((await list(b))[0].unread).toBeNull()
+    expect((await list(b))[0].lastMessage).toBeNull()
     await world.api('POST', `/v1/conversations/${chat.id}/read`, { token: b.token, body: { read: false } })
-    expect((await list(b))[0].unread).toBe(2)
     expect(world.live.of(a.id, 'receipt').at(-1)).toMatchObject({ userId: b.id, lastReadAt: null })
+    // The phone has only the first one: reading goes up to it, not to the second.
+    await world.api('POST', `/v1/conversations/${chat.id}/read`, { token: b.token, body: { through: first.createdAt } })
+    const partial = world.live.of(a.id, 'receipt').at(-1) as any
+    expect(Date.parse(partial.lastReadAt)).toBe(Date.parse(first.createdAt))
+    expect(Date.parse(partial.lastReadAt)).toBeLessThan(Date.parse(second.createdAt))
     await world.api('POST', `/v1/conversations/${chat.id}/read`, { token: b.token })
-    expect((await list(b))[0].unread).toBe(0)
-    expect(world.live.of(a.id, 'receipt').at(-1)!.lastReadAt).not.toBeNull()
-    // Marking again with nothing new sends nothing.
+    expect(Date.parse((world.live.of(a.id, 'receipt').at(-1) as any).lastReadAt)).toBe(Date.parse(second.createdAt))
+    // Marking again with nothing new, or going back in time, sends nothing.
     const before = world.live.of(a.id, 'receipt').length
     await world.api('POST', `/v1/conversations/${chat.id}/read`, { token: b.token })
+    await world.api('POST', `/v1/conversations/${chat.id}/read`, { token: b.token, body: { through: first.createdAt } })
     expect(world.live.of(a.id, 'receipt')).toHaveLength(before)
-  })
-
-  it('anular un mensaje lo vacía para todos y borra su archivo; solo quien lo envió puede', async () => {
-    const a = await world.person('r_a12')
-    const b = await world.person('r_b12')
-    const chat = await direct(a, b)
-    const { id: mediaId } = await world.api('POST', '/v1/media', { token: a.token, bytes: new Uint8Array(50).fill(3) })
-    const { message } = await send(a, chat.id, { mediaIds: [mediaId] })
-    expect((await world.refused('DELETE', `/v1/messages/${message.id}`, { token: b.token })).code).toBe('not_found')
-    const files = world.storage.files.size
-    const undone = await world.api('DELETE', `/v1/messages/${message.id}`, { token: a.token })
-    expect(undone.message).toMatchObject({ ciphertext: null, mediaIds: [] })
-    expect(undone.message.unsentAt).not.toBeNull()
-    expect(world.storage.files.size).toBe(files - 1)
-    expect((await world.refused('GET', `/v1/media/${mediaId}`, { token: b.token })).code).toBe('not_found')
-  })
-
-  it('borrar para mí y vaciar el chat solo afectan a quien lo hace', async () => {
-    const a = await world.person('s_a12')
-    const b = await world.person('s_b12')
-    const chat = await direct(a, b)
-    const one = (await send(a, chat.id)).message
-    await send(b, chat.id)
-    const read = async (who: Person) => (await world.api('GET', `/v1/conversations/${chat.id}/messages`, { token: who.token })).messages
-    await world.api('POST', '/v1/messages/hide', { token: b.token, body: { ids: [one.id] } })
-    expect(await read(b)).toHaveLength(1)
-    expect(await read(a)).toHaveLength(2)
-    await world.api('PATCH', `/v1/conversations/${chat.id}`, { token: a.token, body: { clear: true } })
-    expect(await read(a)).toHaveLength(0)
-    expect(await read(b)).toHaveLength(1)
-    expect((await world.api('GET', '/v1/conversations', { token: a.token })).conversations).toHaveLength(0)
-    await send(b, chat.id)
-    expect((await world.api('GET', '/v1/conversations', { token: a.token })).conversations).toHaveLength(1)
-    expect(await read(a)).toHaveLength(1)
   })
 
   it('silenciar quita el aviso de Apple pero no el mensaje; archivar se guarda', async () => {
@@ -159,36 +163,12 @@ describe('chats 1 a 1', () => {
       p_sid: await sid(a.token), p_conversation: chat.id, p_client_id: crypto.randomUUID(), p_ciphertext: junk(), p_epoch: 0, p_key_versions: [], p_media_ids: [], p_ephemeral: false,
     })
     expect(raw.push).toEqual([])
+    expect(await world.pending(b)).toHaveLength(1)
     await world.api('PATCH', `/v1/conversations/${chat.id}`, { token: b.token, body: { mutedUntil: null } })
     const loud = await world.db.call<any>('cx_send', {
       p_sid: await sid(a.token), p_conversation: chat.id, p_client_id: crypto.randomUUID(), p_ciphertext: junk(), p_epoch: 0, p_key_versions: [], p_media_ids: [], p_ephemeral: false,
     })
     expect(loud.push).toEqual([expect.objectContaining({ userId: b.id, kind: 'message', conversationId: chat.id })])
-  })
-
-  it('reacciones cifradas: una por persona, se cambia y se quita', async () => {
-    const a = await world.person('u_a12')
-    const b = await world.person('u_b12')
-    const chat = await direct(a, b)
-    const { message } = await send(a, chat.id)
-    const put = (ciphertext: string | null) => world.api('PUT', `/v1/messages/${message.id}/reaction`, { token: b.token, body: { ciphertext } })
-    expect((await put(junk(1))).message.reactions).toEqual([expect.objectContaining({ userId: b.id, ciphertext: junk(1) })])
-    expect((await put(junk(2))).message.reactions).toEqual([expect.objectContaining({ userId: b.id, ciphertext: junk(2) })])
-    expect((await put(null)).message.reactions).toEqual([])
-  })
-
-  it('una foto que caduca se borra del servidor cuando la abre quien la recibe', async () => {
-    const a = await world.person('v_a12')
-    const b = await world.person('v_b12')
-    const chat = await direct(a, b)
-    const { id: mediaId } = await world.api('POST', '/v1/media', { token: a.token, bytes: new Uint8Array(50).fill(4) })
-    const { message } = await send(a, chat.id, { mediaIds: [mediaId], ephemeral: true })
-    expect((await world.refused('POST', `/v1/messages/${message.id}/expire`, { token: a.token })).code).toBe('not_found')
-    const files = world.storage.files.size
-    const opened = await world.api('POST', `/v1/messages/${message.id}/expire`, { token: b.token })
-    expect(opened.message.expiredAt).not.toBeNull()
-    expect(opened.message.ciphertext).toBeNull()
-    expect(world.storage.files.size).toBe(files - 1)
   })
 
   it('"escribiendo" se reenvía al otro sin guardarse', async () => {
@@ -199,19 +179,6 @@ describe('chats 1 a 1', () => {
     expect(world.live.sent.filter((entry) => entry.userId === b.id && entry.event.type === 'typing')).toEqual([
       { userId: b.id, transient: true, event: { type: 'typing', conversationId: chat.id, userId: a.id } },
     ])
-  })
-
-  it('la página de mensajes va de 50 en 50 hacia atrás', async () => {
-    const a = await world.person('x_a12')
-    const b = await world.person('x_b12')
-    const chat = await direct(a, b)
-    for (let i = 0; i < 7; i++) await send(a, chat.id)
-    const first = await world.api('GET', `/v1/conversations/${chat.id}/messages?limit=5`, { token: b.token })
-    expect(first.messages).toHaveLength(5)
-    expect(first.more).toBe(true)
-    const rest = await world.api('GET', `/v1/conversations/${chat.id}/messages?limit=5&before=${first.messages.at(-1).seq}`, { token: b.token })
-    expect(rest.messages).toHaveLength(2)
-    expect(rest.more).toBe(false)
   })
 })
 

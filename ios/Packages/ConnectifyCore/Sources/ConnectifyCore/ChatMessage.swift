@@ -42,6 +42,8 @@ public struct ChatMessage: Sendable, Equatable, Identifiable {
     public var reactions: [Reaction]
     public var ephemeral: Bool
     public var delivery: Delivery
+    /// When its author last changed the text. Nil if never.
+    public var editedAt: Date?
 
     public init(
         id: String, seq: Int = 0, conversationId: String, senderId: String, clientId: String, createdAt: Date, body: Body,
@@ -104,6 +106,8 @@ public struct ChatMessage: Sendable, Equatable, Identifiable {
         case .text: body = .text(payload.text ?? "")
         case .photo: body = media.isEmpty ? .locked : .photos(media, caption: payload.text)
         case .voice: body = media.first.map(Body.voice) ?? .locked
+        // An action that came where a message goes is not a message.
+        case .edit, .delete, .hide, .clear: body = .locked
         }
         self.init(
             id: sealed.id, seq: sealed.seq, conversationId: sealed.conversationId, senderId: senderId, clientId: sealed.clientId ?? sealed.id,
@@ -167,6 +171,7 @@ public struct PendingMessage: Codable, Sendable, Equatable, Identifiable {
         case .text: body = .text(text ?? "")
         case .photo: body = .photos(media, caption: text)
         case .voice: body = media.first.map(ChatMessage.Body.voice) ?? .text("")
+        case .edit, .delete, .hide, .clear: body = .text("")
         }
         return ChatMessage(
             id: clientId, seq: Int.max, conversationId: conversationId, senderId: senderId, clientId: clientId, createdAt: createdAt,
