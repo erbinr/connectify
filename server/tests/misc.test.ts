@@ -169,7 +169,7 @@ describe('Inbox', () => {
     const state: InboxState = {
       acceptWebSocket: (socket) => void sockets.push(socket as FakeSocket),
       getWebSockets: () => sockets.filter((socket) => !socket.closed),
-      storage: { get: async <T,>(key: string) => store.get(key) as T | undefined, put: async (key, value) => void store.set(key, value) },
+      storage: { get: async <T,>(key: string) => store.get(key) as T | undefined, put: async (key, value) => void store.set(key, value), deleteAll: async () => store.clear() },
     }
     return { state, sockets, store }
   }
@@ -205,6 +205,20 @@ describe('Inbox', () => {
       expect(sockets[0]!.sent.slice(1).map((frame) => JSON.parse(frame))).toEqual([{ type: 'message', id: 1, seq: 1 }, { type: 'receipt', seq: 2 }, { type: 'typing' }])
       await connect(inbox, 'a')
       expect(JSON.parse(sockets[1]!.sent[0]!)).toEqual({ type: 'ready', seq: 2 })
+    })
+  })
+
+  it('al borrar la cuenta cierra sus conexiones y no deja nada apuntado, tampoco cuando el cierre llega después', async () => {
+    await withPair(async () => {
+      const { state, sockets, store } = fakeState()
+      const inbox = new TestInbox(state)
+      await connect(inbox, 'a')
+      await notify(inbox, [{ type: 'message' }])
+      expect(store.size).toBeGreaterThan(0)
+      await inbox.fetch(new Request('https://inbox.internal/forget', { method: 'POST' }))
+      expect(sockets[0]!.closed).toBe(true)
+      await inbox.webSocketClose(sockets[0]!)
+      expect(store.size).toBe(0)
     })
   })
 

@@ -37,6 +37,7 @@ Atan cada caja al sitio al que pertenece. Movida a otro chat, a otro autor o a o
 - Cada cambio de miembros trae una época nueva. Quien añade o expulsa envía la clave nueva sellada para todos los que quedan, en la misma petición.
 - Quien sale no puede crear la clave de los demás. El grupo queda marcado (`needsRotation`) y el siguiente miembro que escribe crea la época nueva antes de enviar.
 - Si alguien cambia de clave de identidad, sus copias de las claves de grupo dejan de servirle y sus grupos quedan marcados igual.
+- Con cada copia, el servidor anota la clave pública con la que se selló. Así un teléfono nuevo abre las claves de un grupo aunque quien las creó haya salido, cambiado de clave o borrado su cuenta. Si el teléfono no conocía esa clave pública, la del grupo le sirve solo para leer: antes de escribir crea una época nueva.
 - Un miembro nuevo no recibe las claves de épocas anteriores: no puede leer lo que se dijo antes de entrar.
 
 ## Lo que el servidor sí ve
@@ -50,5 +51,5 @@ El servidor no puede leer un mensaje denunciado. El teléfono de quien denuncia 
 ## Límites conocidos
 
 - No hay cambio de clave en cada mensaje (ratchet). Si la clave privada de alguien se filtra, quien la tenga puede abrir los mensajes pasados de sus chats que consiga del servidor.
-- La clave pública de cada persona la entrega el servidor. La app avisa cuando la clave de un contacto cambia, pero no hay todavía una pantalla para comparar claves en persona.
+- La clave pública de cada persona la entrega el servidor. La app avisa cuando la clave de un contacto cambia, aunque el servidor no suba el número de versión, pero no hay todavía una pantalla para comparar claves en persona.
 - Si se pierde la clave privada (teléfono nuevo sin llavero de iCloud), el historial anterior no se puede recuperar.

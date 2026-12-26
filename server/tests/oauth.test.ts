@@ -87,6 +87,8 @@ describe('inicio de sesión con Apple', () => {
     const nonceHash = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('nonce-bueno'))).toString('hex')
     const withNonce = await apple.sign({ ...base, nonce: nonceHash })
     expect(await refuse(withNonce, 'otro-nonce')).toBe('wrong_nonce')
+    // Leaving the nonce out does not skip the check.
+    expect(await refuse(withNonce)).toBe('wrong_nonce')
     expect((await world.api('POST', '/v1/auth/apple', { body: { identityToken: withNonce, nonce: 'nonce-bueno' } })).isNew).toBe(true)
   })
 

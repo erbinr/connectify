@@ -48,6 +48,11 @@ class DevLive implements Live {
     return Response.json({ error: 'Se esperaba una conexión WebSocket.' }, { status: 426 })
   }
 
+  async forget(userId: string): Promise<void> {
+    for (const socket of this.sockets.get(userId) ?? []) socket.close()
+    for (const map of [this.sockets, this.seq, this.lastSeen, this.watchers]) map.delete(userId)
+  }
+
   attach(userId: string, socket: WebSocket) {
     const open = this.sockets.get(userId) ?? new Set<WebSocket>()
     const wasOnline = open.size > 0
@@ -60,7 +65,7 @@ class DevLive implements Live {
     })
     socket.on('close', () => {
       open.delete(socket)
-      if (open.size === 0) {
+      if (open.size === 0 && this.sockets.get(userId) === open) {
         this.lastSeen.set(userId, Date.now())
         this.announce(userId, false)
       }

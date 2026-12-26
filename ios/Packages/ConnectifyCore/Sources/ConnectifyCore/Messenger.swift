@@ -17,7 +17,8 @@ public struct KeyBook: Codable, Sendable, Equatable {
     public mutating func learn(_ user: User) -> Bool {
         guard let key = user.publicKey else { return false }
         let known = keys[user.id] ?? [:]
-        let changed = !known.isEmpty && known[user.keyVersion] == nil && !known.values.contains(key)
+        // Whatever version the server gives it: a new key under an old number is a change too.
+        let changed = !known.isEmpty && !known.values.contains(key)
         keys[user.id, default: [:]][user.keyVersion] = key
         return changed
     }
@@ -41,6 +42,9 @@ public actor Messenger {
         public var book = KeyBook()
         /// chat id → epoch → group key (base64)
         public var groupKeys: [String: [Int: String]] = [:]
+        /// chat id → epochs whose key was opened with a public key only the server vouches for.
+        /// They are good for reading what was said, never for writing.
+        public var readOnly: [String: Set<Int>]?
 
         public init() {}
     }
@@ -112,17 +116,31 @@ public actor Messenger {
         guard let entries = try? await api.groupKeys(conversation.id) else { return nil }
         fetchedAt[conversation.id] = max(epoch, conversation.epoch)
         for entry in entries where memory.groupKeys[conversation.id]?[entry.epoch] == nil {
-            let wrapper = entry.wrappedBy.lowercased()
+            let wrapper = entry.wrappedBy?.lowercased() ?? ""
             var candidates = memory.book.allKeys(of: wrapper)
             if let current = conversation.member(wrapper)?.user.publicKey, !candidates.contains(current) { candidates.insert(current, at: 0) }
+            // Whoever sealed it may have left, changed key or deleted the account before this phone met them.
+            let known = Set(candidates)
+            if let noted = entry.wrapperKey, !known.contains(noted) { candidates.append(noted) }
             for candidate in candidates {
                 if let key = E2E.unwrapGroupKey(entry.wrappedKey, for: identity, wrapperPublic: candidate, conversationId: conversation.id, epoch: entry.epoch, myId: myId) {
-                    memory.groupKeys[conversation.id, default: [:]][entry.epoch] = key.base64EncodedString()
+                    remember(key, for: conversation.id, epoch: entry.epoch)
+                    if !known.contains(candidate) { memory.readOnly = (memory.readOnly ?? [:]).merging([conversation.id: [entry.epoch]]) { $0.union($1) } }
                     break
                 }
             }
         }
         return memory.groupKeys[conversation.id]?[epoch].flatMap { Data(base64Encoded: $0) }
+    }
+
+    /// The group with a key this phone can write with: a new one if somebody left since the last was
+    /// made, or if the current one came from a person this phone knows nothing about.
+    private func writable(_ conversation: Conversation, evenIfMarked: Bool = true) async throws -> Conversation {
+        guard conversation.isGroup else { return conversation }
+        if conversation.needsRotation, evenIfMarked { return try await rotate(conversation) }
+        _ = await groupKey(conversation, epoch: conversation.epoch)
+        guard memory.readOnly?[conversation.id]?.contains(conversation.epoch) == true else { return conversation }
+        return try await rotate(conversation)
     }
 
     private func messageKey(_ conversation: Conversation, epoch: Int, peerVersion: Int?) async -> SymmetricKey? {
@@ -154,9 +172,14 @@ public actor Messenger {
         }
         var reactions: [ChatMessage.Reaction] = []
         for reaction in sealed.reactions {
-            let reactionKey = conversation.isGroup ? await messageKey(conversation, epoch: reaction.epoch, peerVersion: nil) : key
-            if let reactionKey, let emoji = E2E.openReaction(reaction.ciphertext, key: reactionKey, conversationId: sealed.conversationId, userId: reaction.userId, messageId: sealed.id) {
+            // In a 1 to 1 chat the reaction may be newer than a change of key that came after the message.
+            let keys = conversation.isGroup
+                ? [await messageKey(conversation, epoch: reaction.epoch, peerVersion: nil)]
+                : [key, directKey(conversation, peerVersion: nil)]
+            for case let reactionKey? in keys {
+                guard let emoji = E2E.openReaction(reaction.ciphertext, key: reactionKey, conversationId: sealed.conversationId, userId: reaction.userId, messageId: sealed.id) else { continue }
                 reactions.append(.init(userId: reaction.userId, emoji: emoji))
+                break
             }
         }
         return ChatMessage(payload: payload, sealed: sealed, senderId: senderId, reactions: reactions)
@@ -197,9 +220,10 @@ public actor Messenger {
         var conversation = given
         var changed: Conversation?
         learn(conversation.members.map(\.user))
-        if conversation.isGroup, conversation.needsRotation {
-            conversation = try await rotate(conversation)
-            changed = conversation
+        let ready = try await writable(conversation)
+        if ready.epoch != conversation.epoch {
+            conversation = ready
+            changed = ready
         }
         let peer = conversation.peer(of: myId)
         guard let key = await messageKey(conversation, epoch: conversation.epoch, peerVersion: peer?.user.keyVersion),
@@ -215,8 +239,9 @@ public actor Messenger {
     }
 
     /// Nil emoji takes the reaction away.
-    public func react(_ emoji: String?, to message: ChatMessage, in conversation: Conversation) async throws -> SealedMessage {
+    public func react(_ emoji: String?, to message: ChatMessage, in given: Conversation) async throws -> SealedMessage {
         guard let emoji else { return try await api.react(to: message.id, ciphertext: nil, epoch: 0) }
+        let conversation = try await writable(given, evenIfMarked: false)
         guard let key = await messageKey(conversation, epoch: conversation.epoch, peerVersion: conversation.peer(of: myId)?.user.keyVersion),
               let sealed = E2E.sealReaction(emoji, key: key, conversationId: conversation.id, userId: myId, messageId: message.id) else {
             throw APIError(status: 0, message: "No se pudo cifrar la reacción en este teléfono.", code: "no_key")
@@ -261,6 +286,7 @@ public actor Messenger {
 
     private func remember(_ key: Data, for conversationId: String, epoch: Int) {
         memory.groupKeys[conversationId, default: [:]][epoch] = key.base64EncodedString()
+        memory.readOnly?[conversationId]?.remove(epoch)
     }
 
     public func createGroup(title: String, avatarEmoji: String?, members: [User]) async throws -> Conversation {
@@ -273,8 +299,10 @@ public actor Messenger {
         return conversation
     }
 
-    public func addMembers(_ users: [User], to conversation: Conversation) async throws -> Conversation {
-        learn(users)
+    /// The new key is sealed for the members and keys the group has now, not the ones on screen.
+    public func addMembers(_ users: [User], to given: Conversation) async throws -> Conversation {
+        let conversation = try await api.conversation(given.id)
+        learn(conversation.members.map(\.user) + users)
         let epoch = conversation.epoch + 1
         let everyone = conversation.members.map(\.user) + users.filter { conversation.member($0.id) == nil }
         let fresh = try newEpoch(conversationId: conversation.id, epoch: epoch, members: everyone)
@@ -284,7 +312,9 @@ public actor Messenger {
     }
 
     /// Only the owner can. The rest get a key the removed person never sees.
-    public func removeMember(_ userId: String, from conversation: Conversation) async throws {
+    public func removeMember(_ userId: String, from given: Conversation) async throws {
+        let conversation = try await api.conversation(given.id)
+        learn(conversation.members.map(\.user))
         let epoch = conversation.epoch + 1
         let rest = conversation.members.map(\.user).filter { $0.id != userId }
         let fresh = try newEpoch(conversationId: conversation.id, epoch: epoch, members: rest)
@@ -294,7 +324,7 @@ public actor Messenger {
 
     public func leave(_ conversation: Conversation) async throws {
         try await api.leaveGroup(conversation.id, myId: myId)
-        memory.groupKeys[conversation.id] = nil
+        forget(conversationId: conversation.id)
     }
 
     /// Makes the new key after somebody left or changed their own.
@@ -308,6 +338,7 @@ public actor Messenger {
 
     public func forget(conversationId: String) {
         memory.groupKeys[conversationId] = nil
+        memory.readOnly?[conversationId] = nil
         fetchedAt[conversationId] = nil
     }
 }
