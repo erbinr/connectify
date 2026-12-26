@@ -445,6 +445,9 @@ public enum ReportReason: String, Codable, Sendable, CaseIterable, Identifiable 
 
     public var id: String { rawValue }
 
+    /// A photo that may show a minor is never copied to the server, which refuses it too.
+    public var allowsFiles: Bool { self != .minor }
+
     public var label: String {
         switch self {
         case .spam: "Spam o estafa"

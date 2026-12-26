@@ -6,11 +6,13 @@ import { migrationFiles } from './db.ts'
 import { World } from './harness.ts'
 
 describe('migraciones', () => {
-  it('siguen el formato <timestamp>_connectify_<NNNN>_<nombre>.sql, sin huecos', () => {
+  it('siguen el formato <timestamp>_connectify_<NNNN>_<nombre>.sql, en orden y sin repetir', () => {
     const pattern = /^(\d{14})_connectify_(\d{4})_[a-z0-9_]+\.sql$/
     const files = migrationFiles()
     for (const file of files) expect(file).toMatch(pattern)
-    expect(files.map((file) => Number(pattern.exec(file)![2]))).toEqual(files.map((_, i) => i + 1))
+    // Two branches can take a number each, so one may be missing for a while.
+    const numbers = files.map((file) => Number(pattern.exec(file)![2]))
+    expect(numbers).toEqual([...new Set(numbers)].sort((a, b) => a - b))
     expect(new Set(files.map((file) => file.slice(0, 14))).size).toBe(files.length)
   })
 })

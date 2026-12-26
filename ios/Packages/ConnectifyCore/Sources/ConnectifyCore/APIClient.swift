@@ -32,6 +32,7 @@ public final class APIClient: Sendable {
     public let sessions: SessionStore
     private let http: any HTTPTransport
     private let onSignedOut: Callback
+    private let onSuspended: Callback
 
     /// A callback that can be set after the client exists, from the object that owns it.
     private final class Callback: @unchecked Sendable {
@@ -52,11 +53,18 @@ public final class APIClient: Sendable {
         self.sessions = sessions
         self.http = http
         onSignedOut = Callback()
+        onSuspended = Callback()
     }
 
     /// Called when the server no longer accepts the session.
     public func whenSignedOut(_ action: (@Sendable () -> Void)?) {
         onSignedOut.set(action)
+    }
+
+    /// Called when the server says that the account is suspended. The session stays: it is what
+    /// lets the person delete the account.
+    public func whenSuspended(_ action: (@Sendable () -> Void)?) {
+        onSuspended.set(action)
     }
 
     public var isSignedIn: Bool {
@@ -333,8 +341,11 @@ public final class APIClient: Sendable {
         let _: Ok = try await send("DELETE", "blocks/\(userId)")
     }
 
-    /// The server cannot read a reported message: `target` carries what this phone decrypted.
-    public func report(_ target: ReportTarget, reason: ReportReason, details: String?) async throws {
+    /// The server cannot read a reported message: `target` carries what this phone decrypted, if the
+    /// person agreed to share it. Answers the report's id, to attach its files.
+    @discardableResult
+    public func report(_ target: ReportTarget, reason: ReportReason, details: String?) async throws -> String {
+        struct Answer: Decodable { var id: String }
         struct Snapshot: Encodable { var text: String? }
         struct Body: Encodable {
             var targetKind: String
@@ -353,12 +364,18 @@ public final class APIClient: Sendable {
             body.targetKind = "message"
             body.messageId = id
             body.conversationId = conversationId
-            body.snapshot = Snapshot(text: text.map { String($0.prefix(4000)) })
+            body.snapshot = text.map { Snapshot(text: String($0.prefix(4000))) }
         case .group(let conversationId):
             body.targetKind = "group"
             body.conversationId = conversationId
         }
-        let _: Ok = try await post("reports", body)
+        let answer: Answer = try await post("reports", body)
+        return answer.id
+    }
+
+    /// An opened photo or voice note of the reported message, for moderation to see.
+    public func attach(_ bytes: Data, mime: String, toReport id: String) async throws {
+        let _: Ok = try await send("POST", "reports/\(id)/media", raw: bytes, contentType: mime, timeout: 120)
     }
 
     // MARK: Chats and groups
@@ -666,7 +683,11 @@ public final class APIClient: Sendable {
             signedOut()
             throw APIError.decode(status: 401, data: data)
         }
-        guard (200..<300).contains(http.statusCode) else { throw APIError.decode(status: http.statusCode, data: data) }
+        guard (200..<300).contains(http.statusCode) else {
+            let error = APIError.decode(status: http.statusCode, data: data)
+            if error.isSuspended { suspended(data, signingIn: request.value(forHTTPHeaderField: "Authorization") == nil) }
+            throw error
+        }
         return (data, http.statusCode)
     }
 
@@ -698,6 +719,18 @@ public final class APIClient: Sendable {
                 attempt += 1
             }
         }
+    }
+
+    /// Signing in to a suspended account is refused, but the refusal brings a short session to delete it with.
+    private func suspended(_ data: Data, signingIn: Bool) {
+        struct Pass: Decodable {
+            var token: String
+            var expiresIn: Int
+        }
+        if signingIn {
+            guard let pass = try? JSONCoding.decoder.decode(Pass.self, from: data), (try? sessions.save(token: pass.token, expiresIn: pass.expiresIn)) != nil else { return }
+        }
+        onSuspended.call()
     }
 
     private func signedOut() {

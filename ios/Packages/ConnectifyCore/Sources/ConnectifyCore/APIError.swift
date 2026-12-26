@@ -14,6 +14,8 @@ public struct APIError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? { message }
     public var isUnauthorized: Bool { status == 401 }
+    /// The account is suspended: all it can do is delete itself or sign out.
+    public var isSuspended: Bool { code == "suspended" }
     /// Nothing reached the server, or it failed on its side: trying again later may work.
     public var isTemporary: Bool { status == 0 || status >= 500 || status == 429 }
 

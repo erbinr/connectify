@@ -65,7 +65,7 @@ struct ChatView: View {
             }
         }
         .sheet(item: $reporting) { message in
-            ReportSheet(target: .message(id: message.id, conversationId: conversationId, text: message.text ?? message.preview), blockUserId: conversation?.isGroup == true ? nil : message.senderId)
+            ReportSheet(target: .message(id: message.id, conversationId: conversationId, text: message.text ?? message.preview), files: message.files, blockUserId: conversation?.isGroup == true ? nil : message.senderId)
         }
         .fullScreenCover(item: $viewing) { selection in
             PhotoViewer(selection: selection)

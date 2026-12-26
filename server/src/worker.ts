@@ -1,7 +1,8 @@
-import { createApp, logError, type Deps } from './app.ts'
+import { createApp, type Deps } from './app.ts'
 import { RestDb } from './db.ts'
 import type { AppEnv } from './env.ts'
 import { InboxLive, MemoryLive } from './live.ts'
+import { purge } from './purge.ts'
 import { SupabaseStorage } from './storage.ts'
 
 export { Inbox } from './inbox.ts'
@@ -26,20 +27,10 @@ export default {
   fetch(request: Request, env: AppEnv, ctx: ExecutionContext) {
     return app.fetch(request, env, ctx as HonoContext)
   },
-  // Once a day: expired sessions, old counters and logs, and files uploaded but never sent.
+  // Once a day: expired sessions, old counters and logs, and files uploaded but never sent. And what moderation no longer needs.
   scheduled(_controller: unknown, env: AppEnv, ctx: ExecutionContext) {
     const deps = depsFor(env, ctx)
     if (!deps) return
-    ctx.waitUntil(
-      (async () => {
-        try {
-          const result = await deps.db.call<{ deletePaths: string[] }>('cx_purge', {})
-          // Supabase takes up to 1000 paths per call.
-          for (let i = 0; i < result.deletePaths.length; i += 500) await deps.storage.remove(result.deletePaths.slice(i, i + 500))
-        } catch (error) {
-          logError(deps, 'cron.purge', error)
-        }
-      })(),
-    )
+    ctx.waitUntil(purge(deps))
   },
 }

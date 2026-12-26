@@ -409,7 +409,7 @@ struct AccountSettingsView: View {
                 Section {
                     Button("Eliminar mi cuenta", role: .destructive) { confirming = true }
                 } footer: {
-                    Text("Se borran tu perfil, tus contactos, tus mensajes y tus archivos del servidor, y se revoca el acceso de Apple. No se puede deshacer.")
+                    Text("Se borran tu perfil, tus contactos, tus mensajes y tus archivos del servidor, y se revoca el acceso de Apple. No se puede deshacer. Si la cuenta tiene denuncias pendientes o confirmadas, puede que no sirva para registrarse de nuevo durante un tiempo.")
                 }
             }
         }

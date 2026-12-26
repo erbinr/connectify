@@ -30,6 +30,9 @@ export class HttpError extends Error {
 const RULES: Record<string, [status: number, message: string]> = {
   unauthorized: [401, 'Tu sesión ha caducado. Vuelve a entrar.'],
   suspended: [403, 'Esta cuenta está suspendida. Escríbenos si crees que es un error.'],
+  signup_blocked: [403, 'No puedes crear una cuenta nueva con este acceso. Escríbenos si crees que es un error.'],
+  signup_limit: [429, 'Se crearon muchas cuentas desde esta conexión. Inténtalo mañana o desde otra red.'],
+  account_changed: [409, 'Tu cuenta cambió mientras tanto. Inténtalo otra vez.'],
   onboarding_required: [409, 'Termina de crear tu perfil para continuar.'],
   already_onboarded: [409, 'Tu perfil ya está creado.'],
   terms_required: [400, 'Tienes que aceptar las normas de uso para continuar.'],

@@ -15,7 +15,10 @@ export type AppEnv = {
   PASSKEY_RP_ID?: string
   /** Google OAuth client ids that may sign in, separated by commas (the app's and the admin panel's). */
   GOOGLE_CLIENT_IDS?: string
-  /** 32 random bytes in base64 (secret): seals Apple's refresh tokens before they are stored. */
+  /**
+   * 32 random bytes in base64 (secret): seals Apple's refresh tokens before they are stored, and gives
+   * the key of the prints (prints.ts). Nobody can sign in without it. Changing it lifts every mark left by a deleted account.
+   */
   TOKEN_SEAL_KEY?: string
   /** Apple push key (.p8, Key ID) (secrets). Without them nobody gets a notice. */
   APNS_KEY?: string
@@ -32,5 +35,7 @@ export type AppEnv = {
 }
 
 export const SESSION_TTL_SECONDS = 90 * 24 * 60 * 60
+/** What cx_sign_in gives a suspended account, only to delete itself. */
+export const SUSPENDED_TTL_SECONDS = 60 * 60
 export const MAX_BLOB_BYTES = 25 * 1024 * 1024
 export const MAX_AVATAR_BYTES = 1024 * 1024
