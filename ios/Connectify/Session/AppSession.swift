@@ -113,9 +113,9 @@ final class AppSession {
         api = APIClient(baseURL: AppConfig.apiBase, sessions: SessionStore(secrets: local))
         identities = IdentityStore(secrets: synced)
         let key = SealedDisk.key(in: local)
-        let files = FileManager.default
-        let support = (files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? files.temporaryDirectory).appendingPathComponent("Connectify", isDirectory: true)
-        let caches = (files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory).appendingPathComponent("ConnectifyMedia", isDirectory: true)
+        let manager = FileManager.default
+        let support = (manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? manager.temporaryDirectory).appendingPathComponent("Connectify", isDirectory: true)
+        let caches = (manager.urls(for: .cachesDirectory, in: .userDomainMask).first ?? manager.temporaryDirectory).appendingPathComponent("ConnectifyMedia", isDirectory: true)
         secrets = local
         disk = SealedDisk(directory: support, key: key)
         media = SealedDisk(directory: caches, key: key)
