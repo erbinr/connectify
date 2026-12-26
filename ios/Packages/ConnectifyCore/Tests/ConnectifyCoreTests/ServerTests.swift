@@ -255,6 +255,11 @@ final class ServerTests: XCTestCase {
 
         try await ana.api.report(.message(id: sent.sealed.id, conversationId: chat.id, text: "mensaje molesto"), reason: .harassment, details: "No para")
         try await ana.api.report(.user(id: beto.account.id), reason: .spam, details: nil)
+        let jpeg = Data([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02, 1, 2, 3, 0xff, 0xd9])
+        let shared = try await ana.api.report(.message(id: sent.sealed.id, conversationId: chat.id, text: "mensaje molesto"), reason: .harassment, details: nil)
+        try await ana.api.attach(jpeg, mime: "image/jpeg", toReport: shared)
+        let minor = try await ana.api.report(.message(id: sent.sealed.id, conversationId: chat.id, text: nil), reason: .minor, details: nil)
+        await refused("forbidden") { try await ana.api.attach(jpeg, mime: "image/jpeg", toReport: minor) }
         try await ana.api.block(beto.account.id)
         let blocked = try await ana.api.blocked()
         XCTAssertEqual(blocked.map(\.id), [beto.account.id])

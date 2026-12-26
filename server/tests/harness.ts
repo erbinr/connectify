@@ -14,12 +14,13 @@ export class World {
   readonly live = new MemoryLive()
   readonly deferred: Promise<unknown>[] = []
   readonly env: AppEnv
+  readonly deps: Deps
   private readonly app: ReturnType<typeof createApp>
 
   private constructor(db: LocalDb, env: AppEnv, fetcher?: typeof fetch) {
     this.db = db
     this.env = env
-    const deps: Deps = { db, storage: this.storage, live: this.live, env, defer: (work) => void this.deferred.push(work), fetcher }
+    const deps: Deps = (this.deps = { db, storage: this.storage, live: this.live, env, defer: (work) => void this.deferred.push(work), fetcher })
     this.app = createApp(() => deps)
   }
 
@@ -32,12 +33,13 @@ export class World {
     while (this.deferred.length > 0) await Promise.allSettled(this.deferred.splice(0))
   }
 
-  async request(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array } = {}) {
+  async request(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array; type?: string; ip?: string } = {}) {
     const headers: Record<string, string> = {}
     if (options.token) headers.authorization = `Bearer ${options.token}`
+    if (options.ip) headers['cf-connecting-ip'] = options.ip
     let body: BodyInitLike | undefined
     if (options.bytes) {
-      headers['content-type'] = 'application/octet-stream'
+      headers['content-type'] = options.type ?? 'application/octet-stream'
       body = options.bytes
     } else if (options.body !== undefined) {
       headers['content-type'] = 'application/json'
@@ -49,7 +51,7 @@ export class World {
   }
 
   /** Calls the API and answers the JSON, failing loudly on anything but 200. */
-  async api<T = Record<string, any>>(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array } = {}): Promise<T> {
+  async api<T = Record<string, any>>(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array; type?: string; ip?: string } = {}): Promise<T> {
     const response = await this.request(method, path, options)
     const text = await response.text()
     if (response.status !== 200) throw new Error(`${method} ${path} → ${response.status} ${text}`)
@@ -57,15 +59,15 @@ export class World {
   }
 
   /** Status and code of a call expected to be refused. */
-  async refused(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array } = {}): Promise<{ status: number; code: string | null }> {
+  async refused(method: string, path: string, options: { token?: string; body?: unknown; bytes?: Uint8Array; type?: string; ip?: string } = {}): Promise<{ status: number; code: string | null }> {
     const response = await this.request(method, path, options)
     const body = (await response.json().catch(() => null)) as { code?: string | null } | null
     return { status: response.status, code: body?.code ?? null }
   }
 
   /** Someone signed in and with their profile made. */
-  async person(username: string, birthDate = '1995-05-20'): Promise<Person> {
-    const session = await this.api('POST', '/v1/auth/dev', { body: { subject: username, device: 'iPhone de pruebas' } })
+  async person(username: string, birthDate = '1995-05-20', email?: string): Promise<Person> {
+    const session = await this.api('POST', '/v1/auth/dev', { body: { subject: username, device: 'iPhone de pruebas', email } })
     const keys = await generateKeyPair()
     const done = await this.api('POST', '/v1/me/onboard', {
       token: session.token,

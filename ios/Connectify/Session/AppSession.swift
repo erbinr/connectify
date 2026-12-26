@@ -24,6 +24,8 @@ final class AppSession {
         case onboarding
         /// The account exists but its private key is not on this phone.
         case keyMissing
+        /// Suspended by moderation: it can only be deleted or signed out of.
+        case suspended
         case ready
     }
 
@@ -67,6 +69,8 @@ final class AppSession {
     private var socketTask: Task<Void, Never>?
     @ObservationIgnored private var flushing = false
     @ObservationIgnored private var isActive = true
+    /// Signing out: what a suspended account is refused on the way does not bring its screen back.
+    @ObservationIgnored private var leaving = false
     @ObservationIgnored private var connectionWatch: Task<Void, Never>?
     /// chat id → the last message there was when it was emptied. Whatever arrives late from before that is ignored.
     @ObservationIgnored private var clearedUpTo: [String: Int] = [:]
@@ -94,6 +98,9 @@ final class AppSession {
         api.whenSignedOut { [weak self] in
             Task { @MainActor in self?.sessionEnded() }
         }
+        api.whenSuspended { [weak self] in
+            Task { @MainActor in await self?.suspend() }
+        }
     }
 
     var me: String { account?.id ?? "" }
@@ -117,6 +124,8 @@ final class AppSession {
             if phase == .loading || phase == .onboarding || phase == .keyMissing { await route() }
         } catch let error as APIError where error.isUnauthorized {
             sessionEnded()
+        } catch let error as APIError where error.isSuspended {
+            await suspend()
         } catch {
             // No connection: carry on with what was saved, if anything.
             if account == nil { phase = .signedOut }
@@ -200,6 +209,8 @@ final class AppSession {
 
     func signOut() async {
         // The chats leave the screen now. The server gets a few seconds to hear about it, no more.
+        leaving = true
+        defer { leaving = false }
         phase = .loading
         let goodbye = Task { [api, pushToken] in
             if let pushToken { try? await api.unregisterPush(token: pushToken) }
@@ -215,10 +226,20 @@ final class AppSession {
     }
 
     func deleteAccount() async throws {
-        let id = me
+        let id = account?.id
         try await api.deleteAccount()
-        identities.remove(for: id)
+        // A suspended account that has just signed in never got to say who it is.
+        if let id { identities.remove(for: id) }
         await wipe()
+    }
+
+    /// Moderation suspended the account. The chats leave the screen but stay on this phone, in case it was a mistake.
+    private func suspend() async {
+        guard !leaving, phase != .signedOut || api.isSignedIn else { return }
+        phase = .suspended
+        socketTask?.cancel()
+        await socket?.stop()
+        socket = nil
     }
 
     private func sessionEnded() {
@@ -527,6 +548,8 @@ final class AppSession {
 
     func show(_ error: Error) {
         if error is CancellationError { return }
+        // It has a screen of its own.
+        if (error as? APIError)?.isSuspended == true { return }
         // Nobody asked for anything from a closed app: a cut connection is not news on coming back.
         if !isActive, (error as? APIError)?.status == 0 { return }
         notice = (error as? APIError)?.message ?? "Algo ha fallado."
@@ -1170,8 +1193,23 @@ final class AppSession {
         }
     }
 
-    func report(_ target: ReportTarget, reason: ReportReason, details: String) async -> Bool {
-        await attempt { try await api.report(target, reason: reason, details: details.isEmpty ? nil : details) }
+    /// `files`: the photos or the voice note of the message, only if the person agreed to share them.
+    func report(_ target: ReportTarget, reason: ReportReason, details: String, files: [Payload.Media] = []) async -> Bool {
+        var missing = 0
+        let sent = await attempt {
+            let id = try await api.report(target, reason: reason, details: details.isEmpty ? nil : details)
+            for item in files where reason.allowsFiles {
+                // The report is already in: a file that does not make it must not undo it.
+                guard let bytes = await file(item), (try? await api.attach(bytes, mime: item.mime, toReport: id)) != nil else {
+                    missing += 1
+                    continue
+                }
+            }
+        }
+        if sent {
+            notice = missing == 0 ? "Denuncia enviada. Gracias por avisar." : "Denuncia enviada, pero no pudimos adjuntar todos los archivos."
+        }
+        return sent
     }
 
     // MARK: Files

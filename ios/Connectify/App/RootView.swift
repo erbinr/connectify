@@ -17,6 +17,8 @@ struct RootView: View {
                 OnboardingView()
             case .keyMissing:
                 KeyMissingView()
+            case .suspended:
+                SuspendedView()
             case .ready:
                 MainTabs()
             }
@@ -108,6 +110,49 @@ struct KeyMissingView: View {
             Button("Cancelar", role: .cancel) {}
         } message: {
             Text("Podrás seguir usando tu cuenta y tus contactos, pero los mensajes anteriores no se podrán leer en este teléfono.")
+        }
+    }
+}
+
+/// Moderation suspended the account. Apple asks that it can still be deleted from the app.
+struct SuspendedView: View {
+    @Environment(AppSession.self) private var session
+    @State private var confirming = false
+
+    private var contact: URL? {
+        session.config?.contactEmail.flatMap { URL(string: "mailto:\($0)") }
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "person.crop.circle.badge.xmark").font(.system(size: 48)).foregroundStyle(.tint)
+            Text("Tu cuenta está suspendida").font(.title2.weight(.bold))
+            Text("La suspendimos por incumplir las [normas de uso](\(AppConfig.termsURL.absoluteString)). Si crees que es un error, escríbenos y lo revisamos.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let contact {
+                Link(destination: contact) {
+                    Text("Escribirnos").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
+            Button("Cerrar sesión") { Task { await session.signOut() } }
+                .controlSize(.large)
+            Button("Eliminar mi cuenta", role: .destructive) { confirming = true }
+                .font(.footnote)
+                .padding(.top, 4)
+        }
+        .padding(24)
+        .confirmationDialog("¿Eliminar tu cuenta?", isPresented: $confirming, titleVisibility: .visible) {
+            Button("Eliminar cuenta", role: .destructive) {
+                Task { await session.attempt { try await session.deleteAccount() } }
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Todo lo tuyo se borra del servidor de forma permanente. Durante 12 meses no podrás crear otra cuenta con el mismo correo ni con la misma forma de entrar.")
         }
     }
 }
