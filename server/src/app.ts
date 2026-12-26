@@ -745,12 +745,14 @@ export function createApp(resolve: (c: Context) => Deps | null) {
   v1.post('/conversations/:id/actions', async (c) => {
     const body = await jsonBody(c)
     const kind = text(body.kind, 10)
-    if (!['edit', 'delete', 'reaction', 'hide', 'expire'].includes(kind)) bad()
+    if (!['edit', 'delete', 'reaction', 'hide', 'clear', 'expire'].includes(kind)) bad()
     const versions = body.keyVersions === undefined ? [] : body.keyVersions
     if (!Array.isArray(versions) || versions.length > 2 || versions.some((v) => typeof v !== 'number' || !Number.isInteger(v) || v < 0)) bad()
-    const ids = kind === 'hide' ? uuids(body.messageIds, 200) : [uuid(body.messageId)]
-    if (ids.length === 0) bad()
-    const sealed = body.ciphertext === undefined || body.ciphertext === null ? null : ciphertext(body.ciphertext, kind === 'edit' ? 24_000 : 400)
+    // Deleting for me and emptying the chat say which messages only inside the seal.
+    const own = kind === 'hide' || kind === 'clear'
+    if (own && (body.messageId !== undefined || body.messageIds !== undefined)) bad()
+    const ids = own ? [] : [uuid(body.messageId)]
+    const sealed = body.ciphertext === undefined || body.ciphertext === null ? null : ciphertext(body.ciphertext, kind === 'edit' || kind === 'hide' ? 24_000 : 400)
     return c.json(
       after(
         c,

@@ -1,6 +1,8 @@
 import Foundation
 
-/// Keeps the copy of the chats on this phone equal to what the server has.
+/// Keeps the copy of the group chats on this phone equal to what the server has. The messages of
+/// a 1 to 1 chat are not its business: they come through `DeviceQueue` and exist only on the
+/// devices, so nothing here adds, changes or removes one.
 ///
 /// Three moves, each safe to repeat:
 /// - `pull` asks for what changed since the last time (new messages, unsent ones, reactions,
@@ -15,8 +17,17 @@ public actor ChatSync {
         public var removed: [String] = []
         /// Chats emptied, with the moment up to which.
         public var cleared: [String: Date] = [:]
+        /// Ids of files whose messages are gone: the phone's copies have to go too.
+        public var files: [String] = []
 
-        public var isEmpty: Bool { messages.isEmpty && removed.isEmpty && cleared.isEmpty }
+        public var isEmpty: Bool { messages.isEmpty && removed.isEmpty && cleared.isEmpty && files.isEmpty }
+
+        mutating func add(_ other: Changes) {
+            messages += other.messages
+            removed += other.removed
+            cleared.merge(other.cleared) { max($0, $1) }
+            files += other.files
+        }
     }
 
     private let api: APIClient
@@ -48,12 +59,13 @@ public actor ChatSync {
         }
         for _ in 0..<200 {
             let answer = try await api.sync(since: cursor.since, after: cursor.after)
-            await store.put(answer.messages)
-            await store.remove(ids: answer.hidden)
-            for item in answer.cleared { await store.clear(item.conversationId, through: item.clearedAt) }
-            changes.messages += answer.messages
-            changes.removed += answer.hidden
-            for item in answer.cleared { changes.cleared[item.conversationId] = item.clearedAt }
+            await store.putCopies(answer.messages)
+            for message in answer.messages where !(await store.isDeviceOnly(message.conversationId)) { changes.messages.append(message) }
+            changes.removed += await store.removeCopies(ids: answer.hidden)
+            for item in answer.cleared where !(await store.isDeviceOnly(item.conversationId)) {
+                await store.clear(item.conversationId, through: item.clearedAt)
+                changes.cleared[item.conversationId] = item.clearedAt
+            }
             cursor = (answer.since, answer.after)
             await store.setNote("\(answer.after)|\(answer.since)", for: Self.cursorNote)
             if !answer.more { break }
@@ -76,8 +88,9 @@ public actor ChatSync {
     @discardableResult
     public func backfill(_ conversationId: String, limit: Int = 100) async throws -> [SealedMessage] {
         if await isWhole(conversationId) { return [] }
+        if await store.isDeviceOnly(conversationId) { return [] }
         let page = try await api.messages(in: conversationId, before: await store.oldestSeq(in: conversationId), limit: limit)
-        await store.put(page.messages)
+        await store.putCopies(page.messages)
         if !page.more { await store.setNote("1", for: Self.wholeNote(conversationId)) }
         return page.messages.reversed()
     }
@@ -91,6 +104,7 @@ public actor ChatSync {
     /// Asked at most once every `every` seconds per chat.
     public func validate(_ conversationId: String, every: TimeInterval = 600, now: Date = Date()) async throws -> [String] {
         if let last = checked[conversationId], now.timeIntervalSince(last) < every { return [] }
+        if await store.isDeviceOnly(conversationId) { return [] }
         guard let from = await store.oldestSeq(in: conversationId), let through = await store.newestSeq(in: conversationId) else { return [] }
         checked[conversationId] = now
         do {

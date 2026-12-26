@@ -10,11 +10,13 @@ import Crypto
 ///
 ///     identity      X25519 key pair per account
 ///     direct chat   HKDF-SHA256(X25519(mine, theirs), salt = chat id, info = "connectify/v1/direct")
+///     own devices   HKDF-SHA256(X25519(mine, my public), salt = chat id, info = "connectify/v1/self")
 ///     group chat    random 32-byte key per epoch, wrapped for each member
 ///     sealing       AES-256-GCM. Box: 0x01 | nonce (12) | ciphertext | tag (16)
 public enum E2E: Sendable {
     public static let version: UInt8 = 1
     static let directInfo = "connectify/v1/direct"
+    static let selfInfo = "connectify/v1/self"
     static let groupInfo = "connectify/v1/group"
     static let wrapInfo = "connectify/v1/group-wrap"
     static let fileAad = "connectify/v1/file"
@@ -50,6 +52,14 @@ public enum E2E: Sendable {
     public static func directKey(_ identity: Identity, theirPublic: String, conversationId: String) -> SymmetricKey? {
         identity.shared(with: theirPublic)?.hkdfDerivedSymmetricKey(
             using: SHA256.self, salt: Data(conversationId.lowercased().utf8), sharedInfo: Data(directInfo.utf8), outputByteCount: 32
+        )
+    }
+
+    /// For what one device tells the same person's other devices: "delete for me" and "empty the chat".
+    /// Only somebody with the account's private key can make it, so the server cannot forge either.
+    public static func selfKey(_ identity: Identity, conversationId: String) -> SymmetricKey? {
+        identity.shared(with: identity.publicKey)?.hkdfDerivedSymmetricKey(
+            using: SHA256.self, salt: Data(conversationId.lowercased().utf8), sharedInfo: Data(selfInfo.utf8), outputByteCount: 32
         )
     }
 
@@ -160,7 +170,14 @@ public enum E2E: Sendable {
 
 /// What is inside a message once it is open.
 public struct Payload: Codable, Sendable, Equatable {
-    public enum Kind: String, Codable, Sendable { case text, photo, voice }
+    /// The first three are messages. The rest act on messages of a 1 to 1 chat that are already on
+    /// the phones: `edit` and `delete` come from their author, `hide` and `clear` from another
+    /// device of the same person.
+    public enum Kind: String, Codable, Sendable {
+        case text, photo, voice, edit, delete, hide, clear
+
+        public var isMessage: Bool { self == .text || self == .photo || self == .voice }
+    }
 
     public struct Media: Codable, Sendable, Equatable, Identifiable {
         /// The file's id on the server.
@@ -191,6 +208,12 @@ public struct Payload: Codable, Sendable, Equatable {
     /// The id of the message this one answers.
     public var replyTo: String?
     public var media: [Media]?
+    /// The id of the message an edit or a delete is about.
+    public var target: String?
+    /// `hide`: the ids of the messages to take out of this person's view.
+    public var targets: [String]?
+    /// `clear`: everything in the chat up to this moment goes. Unix seconds.
+    public var through: Double?
 
     public init(kind: Kind, text: String? = nil, replyTo: String? = nil, media: [Media]? = nil) {
         v = 1
@@ -198,6 +221,30 @@ public struct Payload: Codable, Sendable, Equatable {
         self.text = text
         self.replyTo = replyTo
         self.media = media
+    }
+
+    public static func edit(_ messageId: String, text: String) -> Payload {
+        var payload = Payload(kind: .edit, text: text)
+        payload.target = messageId.lowercased()
+        return payload
+    }
+
+    public static func delete(_ messageId: String) -> Payload {
+        var payload = Payload(kind: .delete)
+        payload.target = messageId.lowercased()
+        return payload
+    }
+
+    public static func hide(_ messageIds: [String]) -> Payload {
+        var payload = Payload(kind: .hide)
+        payload.targets = messageIds.map { $0.lowercased() }
+        return payload
+    }
+
+    public static func clear(through date: Date) -> Payload {
+        var payload = Payload(kind: .clear)
+        payload.through = date.timeIntervalSince1970
+        return payload
     }
 
     public static func text(_ text: String, replyTo: String? = nil) -> Payload {

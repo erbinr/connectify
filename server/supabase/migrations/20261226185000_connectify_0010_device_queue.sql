@@ -338,11 +338,17 @@ begin
   perform public.cx_membership(v_me.id, p_conversation);
   select * into v_conv from public.conversations where id = p_conversation;
   if v_conv.kind <> 'direct' then perform public.cx_fail('invalid_request'); end if;
-  if p_kind not in ('edit', 'delete', 'reaction', 'hide', 'expire') then perform public.cx_fail('invalid_request'); end if;
-  if p_client_id is null or v_message is null or cardinality(p_message_ids) > 200 then perform public.cx_fail('invalid_request'); end if;
-  if p_kind <> 'hide' and cardinality(p_message_ids) <> 1 then perform public.cx_fail('invalid_request'); end if;
-  if p_kind in ('edit', 'delete') and p_ciphertext is null then perform public.cx_fail('invalid_request'); end if;
-  if p_ciphertext is not null and char_length(p_ciphertext) not between 24 and (case when p_kind = 'edit' then 24000 else 400 end) then
+  if p_kind not in ('edit', 'delete', 'reaction', 'hide', 'clear', 'expire') then perform public.cx_fail('invalid_request'); end if;
+  if p_client_id is null then perform public.cx_fail('invalid_request'); end if;
+  -- "Delete for me" and "empty the chat" are for the same person's other devices: which messages
+  -- they are about travels sealed, and the server is not told.
+  if p_kind in ('hide', 'clear') then
+    if coalesce(cardinality(p_message_ids), 0) <> 0 then perform public.cx_fail('invalid_request'); end if;
+  elsif v_message is null or cardinality(p_message_ids) <> 1 then
+    perform public.cx_fail('invalid_request');
+  end if;
+  if p_kind in ('edit', 'delete', 'hide', 'clear') and p_ciphertext is null then perform public.cx_fail('invalid_request'); end if;
+  if p_ciphertext is not null and char_length(p_ciphertext) not between 24 and (case when p_kind in ('edit', 'hide') then 24000 else 400 end) then
     perform public.cx_fail('invalid_request');
   end if;
   -- A retry of something already taken in changes nothing.
@@ -382,9 +388,13 @@ begin
     delete from public.queue where message_id = v_message and conversation_id = p_conversation and kind = 'reaction' and sender_id = v_me.id;
     v_to := v_members;
     v_body := jsonb_build_object('ciphertext', p_ciphertext);
-  elsif p_kind = 'hide' then
+  elsif p_kind in ('hide', 'clear') then
+    if p_kind = 'clear' then
+      update public.conversation_members set cleared_at = now(), last_read_at = now()
+      where conversation_id = p_conversation and user_id = v_me.id;
+    end if;
     v_to := array[v_me.id];
-    v_body := jsonb_build_object('messageIds', to_jsonb(p_message_ids));
+    v_body := jsonb_build_object('clientId', p_client_id, 'ciphertext', p_ciphertext);
   else
     -- Only whoever received the photo opens it.
     if v_origin.item_id is not null and v_origin.sender_id = v_me.id then perform public.cx_fail('not_found'); end if;
@@ -485,15 +495,12 @@ language sql stable as $$
 $$;
 
 -- p_patch may carry: mutedUntil (timestamp or null), archived (boolean), clear (true: empty it for me).
--- Emptying a 1 to 1 chat happens on the phone; the other devices of the same person hear about it.
+-- Emptying a 1 to 1 chat happens on the phones, through cx_act: here it only moves the dates.
 create or replace function public.cx_conversation_prefs(p_sid text, p_conversation uuid, p_patch jsonb) returns jsonb
 language plpgsql as $$
 declare
   v_me public.profiles := public.cx_auth(p_sid);
   v_clear boolean := coalesce((p_patch ->> 'clear')::boolean, false);
-  v_kind text;
-  v_item jsonb;
-  v_id uuid;
 begin
   perform public.cx_membership(v_me.id, p_conversation);
   update public.conversation_members
@@ -502,15 +509,6 @@ begin
       cleared_at = case when v_clear then now() else cleared_at end,
       last_read_at = case when v_clear then now() else last_read_at end
   where conversation_id = p_conversation and user_id = v_me.id;
-  select kind into v_kind from public.conversations where id = p_conversation;
-  if v_clear and v_kind = 'direct' then
-    v_id := gen_random_uuid();
-    v_item := public.cx_enqueue(array[v_me.id], v_id, 'clear', p_conversation, null, v_me.id,
-      (select d.id from public.sessions s join public.devices d on d.user_id = s.user_id and d.id = s.device_id where s.token_hash = p_sid),
-      jsonb_build_object('clearedAt', now()));
-    return jsonb_build_object('conversation', public.cx_conversation(p_conversation, v_me.id),
-      'events', jsonb_build_array(jsonb_build_object('to', v_me.id, 'event', jsonb_build_object('type', 'item', 'item', v_item))));
-  end if;
   return jsonb_build_object('conversation', public.cx_conversation(p_conversation, v_me.id));
 end $$;
 

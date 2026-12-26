@@ -263,17 +263,21 @@ describe('editar, borrar y reaccionar en un chat 1 a 1', () => {
     await receive(tablet)
     const events = world.live.of(a.id, 'item').length
 
-    await act(b, chat.id, { kind: 'hide', messageIds: [one.id, two.id] })
+    // Which messages, only the same person's devices can read: it goes sealed and the server is not told.
+    const hidden = junk(120)
+    const hide = await act(b, chat.id, { kind: 'hide', ciphertext: hidden })
     expect(await world.pending(b)).toEqual([])
-    expect(await world.pending(tablet)).toEqual([expect.objectContaining({ kind: 'hide', messageIds: [one.id, two.id], senderId: b.id })])
+    expect(await world.pending(tablet)).toEqual([expect.objectContaining({ id: hide.item.id, kind: 'hide', messageId: null, senderId: b.id, ciphertext: hidden })])
+    expect(JSON.stringify(await world.pending(tablet))).not.toContain(one.id)
     await receive(tablet)
+    expect((await refusedAct(b, chat.id, { kind: 'hide', messageIds: [one.id, two.id], ciphertext: junk() })).status).toBe(400)
+    expect((await refusedAct(b, chat.id, { kind: 'hide' })).status).toBe(400)
 
-    const cleared = await world.api('PATCH', `/v1/conversations/${chat.id}`, { token: tablet.token, body: { clear: true } })
-    expect(cleared.conversation.clearedAt).not.toBeNull()
+    const emptied = junk()
+    await act(tablet, chat.id, { kind: 'clear', ciphertext: emptied })
     expect(await world.pending(tablet)).toEqual([])
-    const told = await world.pending(b)
-    expect(told).toEqual([expect.objectContaining({ kind: 'clear', conversationId: chat.id, messageId: null })])
-    expect(Date.parse(told[0]!.clearedAt)).toBe(Date.parse(cleared.conversation.clearedAt))
+    expect(await world.pending(b)).toEqual([expect.objectContaining({ kind: 'clear', conversationId: chat.id, messageId: null, ciphertext: emptied })])
+    expect((await refusedAct(b, chat.id, { kind: 'clear' })).status).toBe(400)
 
     // The other person hears nothing of either.
     expect(await world.pending(a)).toEqual([])
@@ -309,7 +313,8 @@ describe('editar, borrar y reaccionar en un chat 1 a 1', () => {
     for (const kind of ['edit', 'delete', 'reaction', 'expire']) {
       expect((await refusedAct(x, chat.id, { kind, messageId: message.id, ciphertext: junk() })).code).toBe('not_found')
     }
-    expect((await refusedAct(x, chat.id, { kind: 'hide', messageIds: [message.id] })).code).toBe('not_found')
+    expect((await refusedAct(x, chat.id, { kind: 'hide', ciphertext: junk() })).code).toBe('not_found')
+    expect((await refusedAct(x, chat.id, { kind: 'clear', ciphertext: junk() })).code).toBe('not_found')
     expect((await refusedAct(a, chat.id, { kind: 'unsend', messageId: message.id })).status).toBe(400)
     const { conversation: group } = await world.api('POST', '/v1/groups', {
       token: a.token,
