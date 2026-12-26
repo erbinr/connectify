@@ -109,10 +109,14 @@ describe('contactos', () => {
     const a = await world.person('n_a12')
     const b = await world.person('n_b12')
     await world.befriend(a, b)
-    const { conversation } = await world.api('POST', '/v1/conversations/direct', { token: a.token, body: { userId: b.id } })
+    // A group message: the server keeps its row. A 1 to 1 message lives only on the phones.
+    const { conversation } = await world.api('POST', '/v1/groups', {
+      token: a.token,
+      body: { id: crypto.randomUUID(), title: 'Grupo', memberIds: [b.id], keys: [a, b].map((p) => ({ userId: p.id, wrappedKey: Buffer.alloc(40, 9).toString('base64') })) },
+    })
     const { message } = await world.api('POST', `/v1/conversations/${conversation.id}/messages`, {
       token: b.token,
-      body: { clientId: crypto.randomUUID(), ciphertext: Buffer.alloc(40, 3).toString('base64') },
+      body: { clientId: crypto.randomUUID(), ciphertext: Buffer.alloc(40, 3).toString('base64'), epoch: conversation.epoch },
     })
     const report = await world.api('POST', '/v1/reports', {
       token: a.token,

@@ -86,8 +86,11 @@ export const wrapAad = (conversationId: string, epoch: number, memberId: string)
 /** What is inside a message once decrypted. */
 export type Payload = {
   v: 1
-  kind: 'text' | 'photo' | 'voice'
+  /** "edit" and "delete" act on another message of the same author (target) in a 1 to 1 chat. */
+  kind: 'text' | 'photo' | 'voice' | 'edit' | 'delete'
   text?: string
+  /** The id of the message an edit or a delete is about. */
+  target?: string
   replyTo?: string
   effect?: string
   /** One entry per file: its id on the server and the key that opens it (base64, 32 bytes). */

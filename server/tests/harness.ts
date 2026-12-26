@@ -5,7 +5,7 @@ import { MemoryLive } from '../src/live.ts'
 import { MemoryStorage } from '../src/storage.ts'
 import { LocalDb } from './db.ts'
 
-export type Person = { id: string; username: string; token: string; pin: string; keys: KeyPair; user: Record<string, unknown> }
+export type Person = { id: string; username: string; token: string; pin: string; keys: KeyPair; user: Record<string, unknown>; deviceId: string }
 
 /** The whole server in memory: real SQL, fake bucket, events kept in a list. */
 export class World {
@@ -71,7 +71,26 @@ export class World {
       token: session.token,
       body: { username, birthDate, displayName: username[0]!.toUpperCase() + username.slice(1), publicKey: keys.publicKey, acceptTerms: true },
     })
-    return { id: done.user.id, username, token: session.token, pin: done.user.pin, keys, user: done.user }
+    const deviceId = crypto.randomUUID()
+    await this.api('PUT', '/v1/device', { token: session.token, body: { id: deviceId, name: 'iPhone de pruebas' } })
+    return { id: done.user.id, username, token: session.token, pin: done.user.pin, keys, user: done.user, deviceId }
+  }
+
+  /** The same account signed in on another device (or again on the same one, given its id). */
+  async anotherDevice(person: Person, deviceId: string = crypto.randomUUID()): Promise<Person> {
+    const session = await this.api('POST', '/v1/auth/dev', { body: { subject: person.username, device: 'iPad de pruebas' } })
+    await this.api('PUT', '/v1/device', { token: session.token, body: { id: deviceId, name: 'iPad de pruebas' } })
+    return { ...person, token: session.token, deviceId }
+  }
+
+  /** What a device has pending, as the app asks for it. */
+  async pending(person: Person): Promise<Array<Record<string, any>>> {
+    return (await this.api('GET', '/v1/queue', { token: person.token })).items
+  }
+
+  /** The device confirms it stored those items. */
+  async ack(person: Person, items: Array<Record<string, any>>) {
+    return this.api('POST', '/v1/queue/ack', { token: person.token, body: { ids: items.map((item) => item.id) } })
   }
 
   async befriend(a: Person, b: Person) {

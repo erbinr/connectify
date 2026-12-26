@@ -71,14 +71,14 @@ describe('quién ve qué', () => {
     const b = await world.person('rc_b')
     const chat = await direct(a, b)
     const { message } = await send(a, chat.id)
-    const react = (ciphertext: string | null) => ({ token: b.token, body: { ciphertext } })
-    const path = `/v1/messages/${message.id}/reaction`
-    await world.api('PUT', path, react(junk(1)))
+    const react = (ciphertext: string | null) => ({ token: b.token, body: { kind: 'reaction', clientId: crypto.randomUUID(), messageId: message.id, ciphertext } })
+    const path = `/v1/conversations/${chat.id}/actions`
+    await world.api('POST', path, react(junk(1)))
     await world.api('PUT', `/v1/blocks/${b.id}`, { token: a.token })
-    expect((await world.refused('PUT', path, react(junk(2)))).code).toBe('cannot_send')
-    expect((await world.api('PUT', path, react(null))).message.reactions).toEqual([])
+    expect((await world.refused('POST', path, react(junk(2)))).code).toBe('cannot_send')
+    expect((await world.api('POST', path, react(null))).item).toMatchObject({ kind: 'reaction', ciphertext: null })
     await world.api('DELETE', `/v1/blocks/${b.id}`, { token: a.token })
-    expect((await world.refused('PUT', path, react(junk(2)))).code).toBe('cannot_send')
+    expect((await world.refused('POST', path, react(junk(2)))).code).toBe('cannot_send')
   })
 
   it('la última conexión solo la ven los contactos, y deja de verse con un bloqueo', async () => {
